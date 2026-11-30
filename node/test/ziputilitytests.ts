@@ -513,6 +513,17 @@ describe('ZIP utility tests', function () {
             { name: 'a normalized file occupying a symbolic link parent', entries: ['sub/../folder', 'folder/link'], symlink: 'folder/link' }
         ];
 
+        if (process.platform === 'win32' || process.platform === 'darwin') {
+            conflicts.push(
+                { name: 'case-variant file aliases', entries: ['File.txt', 'file.txt'] },
+                { name: 'case-variant directory aliases', entries: ['Folder/', 'folder/'] },
+                { name: 'a file and a case-variant directory', entries: ['Folder', 'folder/'] },
+                { name: 'a file occupying a case-variant implicit parent directory', entries: ['A', 'a/b.txt'] },
+                { name: 'a file occupying a case-variant directory entry parent', entries: ['A', 'a/nested/'] },
+                { name: 'a file occupying a case-variant symbolic link parent', entries: ['A', 'a/link'], symlink: 'a/link' }
+            );
+        }
+
         for (const conflict of conflicts) {
             for (const reverse of [false, true]) {
                 for (const existingDestination of [false, true]) {

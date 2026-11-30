@@ -102,9 +102,10 @@ function foldedKey(parts: string[]): string {
 
 /** Rejects aliased destinations and files occupying another entry's parent directory. */
 function validateEntryPaths(entries: { name: string, parts: string[], isDirectory: boolean }[]): void {
+    const pathKey = process.platform === 'win32' || process.platform === 'darwin' ? foldedKey : exactKey;
     const paths = new Map<string, { name: string, isDirectory: boolean }>();
     for (const entry of entries) {
-        const key = exactKey(entry.parts);
+        const key = pathKey(entry.parts);
         if (!key && !entry.isDirectory) {
             throw new Error(_loc('LIB_OperationFailed', 'extract ZIP', `File entry "${entry.name}" resolves to the destination directory`));
         }
@@ -116,7 +117,7 @@ function validateEntryPaths(entries: { name: string, parts: string[], isDirector
     }
     for (const entry of entries) {
         for (let length = 1; length < entry.parts.length; length++) {
-            const parent = paths.get(exactKey(entry.parts.slice(0, length)));
+            const parent = paths.get(pathKey(entry.parts.slice(0, length)));
             if (parent && !parent.isDirectory) {
                 throw new Error(_loc('LIB_OperationFailed', 'extract ZIP', `Conflicting ZIP entry paths "${parent.name}" and "${entry.name}"`));
             }
