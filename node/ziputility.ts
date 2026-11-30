@@ -138,6 +138,16 @@ function lstatIfExists(filePath: string): fs.Stats | undefined {
     }
 }
 
+function lstatWithoutSymlinkAncestors(root: string, parts: string[]): fs.Stats | undefined {
+    for (let length = 1; length < parts.length; length++) {
+        const ancestor = lstatIfExists(path.join(root, ...parts.slice(0, length)));
+        if (!ancestor || !ancestor.isDirectory()) {
+            return undefined;
+        }
+    }
+    return lstatIfExists(path.join(root, ...parts));
+}
+
 /**
  * Resolves target relative to start, following archived links and resolving `..` after them (POSIX semantics).
  * Returns undefined if resolution leaves the destination, loops, or passes through a pre-existing destination symlink.
@@ -403,17 +413,17 @@ export function extractZipSync(file: string, destination: string | ExtractZipOpt
     }
     // Parents first, so each chmod can traverse its already unlocked ancestors.
     directoryPermissions.sort((a, b) => a.parts.length - b.parts.length);
-    const unlockedDirectories: { path: string, mode: number }[] = [];
+    const unlockedDirectories: { parts: string[], mode: number }[] = [];
     let extracting = false;
     try {
         // A previous extraction may have restored read-only archived modes; regain owner access to replace entries.
         for (const directory of directoryPermissions) {
             const directoryPath = path.join(root, ...directory.parts);
-            const stats = lstatIfExists(directoryPath);
+            const stats = lstatWithoutSymlinkAncestors(root, directory.parts);
             if (stats && stats.isDirectory() && (stats.mode & 0o700) !== 0o700) {
                 const mode = stats.mode & 0o7777;
                 fs.chmodSync(directoryPath, mode | 0o700);
-                unlockedDirectories.push({ path: directoryPath, mode });
+                unlockedDirectories.push({ parts: directory.parts, mode });
             }
         }
         for (const entry of fileEntries) {
@@ -446,7 +456,7 @@ export function extractZipSync(file: string, destination: string | ExtractZipOpt
             // Deepest first, so restricting a parent does not block restoring its children.
             for (const directory of directoryPermissions.slice().reverse()) {
                 const directoryPath = path.join(root, ...directory.parts);
-                const stats = lstatIfExists(directoryPath);
+                const stats = lstatWithoutSymlinkAncestors(root, directory.parts);
                 if (stats && stats.isDirectory()) {
                     fs.chmodSync(directoryPath, directory.mode);
                 }
@@ -454,7 +464,10 @@ export function extractZipSync(file: string, destination: string | ExtractZipOpt
         } else {
             // Validation failed before writing, so leave existing directories as they were.
             for (const directory of unlockedDirectories.reverse()) {
-                fs.chmodSync(directory.path, directory.mode);
+                const stats = lstatWithoutSymlinkAncestors(root, directory.parts);
+                if (stats && stats.isDirectory()) {
+                    fs.chmodSync(path.join(root, ...directory.parts), directory.mode);
+                }
             }
         }
     }

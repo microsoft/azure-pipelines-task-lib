@@ -908,6 +908,49 @@ describe('ZIP utility tests', function () {
             return fs.statSync(path.join(destination, file)).mode & 0o777;
         }
 
+        for (const outsideMode of [0o500, 0o755]) {
+            for (const redirect of ['redirect', 'parent/redirect']) {
+                it(`does not change outside directory mode ${outsideMode.toString(8)} through pre-existing ancestor ${redirect}`, async function () {
+                    const outside = path.join(workDir, 'outside');
+                    const outsideChild = path.join(outside, 'child');
+                    fs.mkdirSync(outsideChild, { recursive: true });
+                    fs.writeFileSync(path.join(outsideChild, 'kept.txt'), 'existing content');
+                    fs.chmodSync(outsideChild, outsideMode);
+                    const redirectPath = path.join(destination, ...redirect.split('/'));
+                    fs.mkdirSync(path.dirname(redirectPath), { recursive: true });
+                    fs.symlinkSync(path.relative(path.dirname(redirectPath), outside), redirectPath, 'dir');
+                    const zip = new AdmZip({ noSort: true });
+                    const directory = zip.addFile(`${redirect}/child/`, Buffer.alloc(0));
+                    directory.header.made = 0x0314;
+                    directory.header.attr = 0o40700 * 0x10000;
+                    zip.addFile(`${redirect}/child/file.txt`, Buffer.from('archive content'));
+                    zip.writeZip(archive);
+
+                    const chmodSync = fs.chmodSync;
+                    const chmodPaths: string[] = [];
+                    fs.chmodSync = (file, mode) => {
+                        chmodPaths.push(file.toString());
+                        chmodSync(file, mode);
+                    };
+                    try {
+                        for (const overwrite of [undefined, false, true]) {
+                            const options = { dir: destination, overwrite };
+                            assert.throws(() => ziputil.extractZipSync(archive, options), /There is a file in the way/);
+                            await assert.rejects(tl.extractZip(archive, options), /There is a file in the way/);
+                            assert.strictEqual(fs.statSync(outsideChild).mode & 0o777, outsideMode);
+                            assert.deepStrictEqual(chmodPaths, []);
+                            assert.deepStrictEqual(fs.readdirSync(outsideChild), ['kept.txt']);
+                            assert.strictEqual(fs.readFileSync(path.join(outsideChild, 'kept.txt'), 'utf8'), 'existing content');
+                            assert(fs.lstatSync(redirectPath).isSymbolicLink());
+                        }
+                    } finally {
+                        fs.chmodSync = chmodSync;
+                        fs.chmodSync(outsideChild, 0o755);
+                    }
+                });
+            }
+        }
+
         for (const parentMode of [0o555, 0o400, 0o000]) {
             it(`restores directory mode ${parentMode.toString(8)} after archived links on repeated extraction without elevated privileges`, function () {
                 this.timeout(10000);
