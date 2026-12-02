@@ -300,6 +300,31 @@ describe('ZIP utility tests', function () {
             }
         });
 
+        for (const code of ['EACCES', 'EIO', 'ELOOP']) {
+            it(`propagates ${code} when inspecting a symbolic link target through both APIs`, async function () {
+                writeArchive([{ name: 'link', link: 'target.txt' }]);
+                const lstatSync = fs.lstatSync;
+                const descriptor = Object.getOwnPropertyDescriptor(fs, 'lstatSync')!;
+                const failure = Object.assign(new Error('Cannot inspect link target'), { code });
+                Object.defineProperty(fs, 'lstatSync', {
+                    ...descriptor,
+                    value(file: fs.PathLike): fs.Stats {
+                        if (file === path.join(destination, 'target.txt')) {
+                            throw failure;
+                        }
+                        return lstatSync(file);
+                    }
+                });
+                try {
+                    assert.throws(() => ziputil.extractZipSync(archive, destination), error => error === failure);
+                    await assert.rejects(tl.extractZip(archive, destination), error => error === failure);
+                    assert(!fs.existsSync(destination));
+                } finally {
+                    Object.defineProperty(fs, 'lstatSync', descriptor);
+                }
+            });
+        }
+
         it('replaces existing files and links at link paths by default and keeps them with overwrite: false', async function () {
             requireSymlinks(this);
             writeArchive([{ name: 'target.txt', content: 'target content' }, { name: 'link', link: 'target.txt' }]);
@@ -950,6 +975,67 @@ describe('ZIP utility tests', function () {
                 });
             }
         }
+
+        it('rejects an archived link through an escape hidden in a non-traversable directory without elevated privileges', function () {
+            this.timeout(10000);
+            const script = `
+                const assert = require('assert');
+                const fs = require('fs');
+                const os = require('os');
+                const path = require('path');
+                const AdmZip = require(${JSON.stringify(require.resolve('adm-zip'))});
+                const ziputil = require(${JSON.stringify(require.resolve('../_build/ziputility'))});
+                assert.notStrictEqual(process.getuid(), 0, 'regression must run as non-root');
+                const root = fs.mkdtempSync(path.join(os.tmpdir(), 'zip-hidden-escape-'));
+                const output = path.join(root, 'output');
+                const locked = path.join(output, 'locked');
+                const outside = path.join(root, 'outside');
+                (async () => {
+                    try {
+                        fs.mkdirSync(locked, { recursive: true });
+                        fs.mkdirSync(outside);
+                        fs.writeFileSync(path.join(outside, 'secret'), 'outside');
+                        fs.symlinkSync('../../outside', path.join(locked, 'escape'), 'dir');
+                        const zip = new AdmZip({ noSort: true });
+                        const directory = zip.addFile('locked/', Buffer.alloc(0));
+                        directory.header.made = 0x0314;
+                        directory.header.attr = 0o40400 * 0x10000;
+                        const link = zip.addFile('locked/link', Buffer.from('escape/secret'));
+                        link.header.made = 0x0314;
+                        link.header.attr = 0o120777 * 0x10000;
+                        zip.addFile('payload.txt', Buffer.from('must not be extracted'));
+                        const archive = path.join(root, 'input.zip');
+                        zip.writeZip(archive);
+                        for (const extract of [ziputil.extractZipSync, ziputil.extractZip]) {
+                            for (const keepOriginalPermission of [true, false]) {
+                                fs.chmodSync(locked, 0o400);
+                                assert.throws(() => fs.lstatSync(path.join(locked, 'escape')), { code: 'EACCES' });
+                                await assert.rejects(
+                                    async () => extract(archive, { dir: output, keepOriginalPermission }),
+                                    keepOriginalPermission ? /is not allowed/ : { code: 'EACCES' }
+                                );
+                                assert.strictEqual(fs.statSync(locked).mode & 0o777, 0o400);
+                                fs.chmodSync(locked, 0o700);
+                                assert.deepStrictEqual(fs.readdirSync(locked), ['escape']);
+                                assert.strictEqual(fs.readlinkSync(path.join(locked, 'escape')), '../../outside');
+                                assert.deepStrictEqual(fs.readdirSync(output), ['locked']);
+                                assert.deepStrictEqual(fs.readdirSync(outside), ['secret']);
+                                assert.strictEqual(fs.readFileSync(path.join(outside, 'secret'), 'utf8'), 'outside');
+                            }
+                        }
+                    } finally {
+                        if (fs.existsSync(locked)) fs.chmodSync(locked, 0o700);
+                        fs.rmSync(root, { recursive: true, force: true });
+                    }
+                })().catch(error => { console.error(error); process.exitCode = 1; });
+            `;
+            const result = childProcess.spawnSync(process.execPath, ['-e', script], {
+                encoding: 'utf8',
+                ...(process.getuid() === 0 ? { uid: 65534, gid: 65534 } : {})
+            });
+            assert.ifError(result.error);
+            assert.strictEqual(result.status, 0, result.stderr || result.stdout);
+        });
 
         for (const parentMode of [0o555, 0o400, 0o000]) {
             it(`restores directory mode ${parentMode.toString(8)} after archived links on repeated extraction without elevated privileges`, function () {

@@ -133,8 +133,12 @@ function isSymlinkOnDisk(filePath: string): boolean {
 function lstatIfExists(filePath: string): fs.Stats | undefined {
     try {
         return fs.lstatSync(filePath);
-    } catch {
-        return undefined;
+    } catch (error: unknown) {
+        if (typeof error === 'object' && error !== null && 'code' in error &&
+            (error.code === 'ENOENT' || error.code === 'ENOTDIR')) {
+            return undefined;
+        }
+        throw error;
     }
 }
 
@@ -254,12 +258,7 @@ function validateSymlinks(symlinks: ArchivedSymlink[], otherEntries: { name: str
             throw new Error(_loc('LIB_ZipSymlinkNotAllowed', link.name, target));
         }
         const linkPath = path.join(root, ...link.parts);
-        let existing: fs.Stats | undefined;
-        try {
-            existing = fs.lstatSync(linkPath);
-        } catch {
-            existing = undefined;
-        }
+        const existing = lstatIfExists(linkPath);
         if (existing && existing.isDirectory()) {
             throw new Error(_loc('LIB_PathIsNotAFile', linkPath));
         }
@@ -324,10 +323,11 @@ export interface CreateZipOptions {
  * Existing files are overwritten unless overwrite is false.
  * Decodes UTF-8 and CP437 names, honoring valid Info-ZIP Unicode Path extra fields.
  * Recognizes directory entries by trailing separators or Unix/DOS directory attributes.
- * Restores Unix symbolic link entries as symbolic links after all other entries are extracted. Before any
- * destination path is created or modified, rejects archives whose links are empty, absolute, circular, resolve
+ * Restores Unix symbolic link entries as symbolic links after all other entries are extracted. Before extracting
+ * any entries, rejects archives whose links are empty, absolute, circular, resolve
  * outside the destination (including through other links or pre-existing destination symlinks), or have other
- * entries at or beneath them.
+ * entries at or beneath them. Existing archived directories are temporarily unlocked for validation;
+ * their original modes are restored if validation fails.
  */
 export function extractZipSync(file: string, destination: string | ExtractZipOptions): string {
     if (!file) {
@@ -391,12 +391,6 @@ export function extractZipSync(file: string, destination: string | ExtractZipOpt
         decodedNames.set(entry.rawEntryName, name);
         otherEntries.push({ name, parts: entryPathParts(name), isDirectory: entry.isDirectory });
     }
-    validateSymlinks(symlinks, otherEntries, root);
-    validateEntryPaths(otherEntries.concat(symlinks.map(link => ({
-        name: link.name,
-        parts: link.parts,
-        isDirectory: false
-    }))));
     const keepOriginalPermission = options.keepOriginalPermission ?? true;
     const overwrite = options.overwrite ?? true;
     const directoryPermissions: { parts: string[], mode: number }[] = [];
@@ -426,6 +420,12 @@ export function extractZipSync(file: string, destination: string | ExtractZipOpt
                 unlockedDirectories.push({ parts: directory.parts, mode });
             }
         }
+        validateSymlinks(symlinks, otherEntries, root);
+        validateEntryPaths(otherEntries.concat(symlinks.map(link => ({
+            name: link.name,
+            parts: link.parts,
+            isDirectory: false
+        }))));
         for (const entry of fileEntries) {
             const hasUnixMode = (entry.header.attr >>> 16) !== 0;
             // Match adm-zip's rooted normalization, including backslashes and traversal segments.
