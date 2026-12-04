@@ -14,7 +14,7 @@ interface TreeNode {
     base64?: string;
     /** Symbolic link target, with `/` separators. */
     target?: string;
-    /** Octal mode including special bits, such as "0755". Checked on non-Windows platforms only. */
+    /** Octal mode, or "default" for filesystem-default directories. Checked on non-Windows platforms only. */
     mode?: string;
 }
 
@@ -143,7 +143,7 @@ function unlock(fullPath: string): void {
     }
 }
 
-function expectedOutcome(scenario: Scenario, scenarios: Scenario[]): Outcome {
+function expectedOutcome(scenario: Scenario, scenarios: Scenario[], defaultDirectoryMode: string): Outcome {
     const outcome = (scenario.platforms && scenario.platforms[process.platform]) || scenario;
     let tree = outcome.tree;
     if (outcome.treeFrom) {
@@ -151,14 +151,19 @@ function expectedOutcome(scenario: Scenario, scenarios: Scenario[]): Outcome {
         assert(source && source.tree, `Unknown treeFrom scenario "${outcome.treeFrom}"`);
         tree = source.tree;
     }
-    if (tree && isWindows) {
-        const withoutModes: { [relativePath: string]: TreeNode } = {};
+    if (tree) {
+        const resolvedTree: { [relativePath: string]: TreeNode } = {};
         for (const relativePath of Object.keys(tree)) {
             const node = { ...tree[relativePath] };
-            delete node.mode;
-            withoutModes[relativePath] = node;
+            if (isWindows) {
+                delete node.mode;
+            } else if (node.mode === 'default') {
+                assert.strictEqual(node.type, 'directory', 'Only directory modes can use the filesystem default');
+                node.mode = defaultDirectoryMode;
+            }
+            resolvedTree[relativePath] = node;
         }
-        tree = withoutModes;
+        tree = resolvedTree;
     }
     return { tree, error: outcome.error };
 }
@@ -166,6 +171,7 @@ function expectedOutcome(scenario: Scenario, scenarios: Scenario[]): Outcome {
 describe('ZIP fixture behaviour tests', function () {
     let originalUmask: number | undefined;
     let canCreateSymlinks: boolean;
+    let defaultDirectoryMode: string;
 
     before(function () {
         testutil.initialize();
@@ -175,10 +181,16 @@ describe('ZIP fixture behaviour tests', function () {
         }
         const probe = fs.mkdtempSync(path.join(testutil.getTestTemp(), 'zipfixture-probe-'));
         try {
-            fs.symlinkSync('missing', path.join(probe, 'link'), 'file');
-            canCreateSymlinks = true;
-        } catch {
-            canCreateSymlinks = false;
+            // Default ACLs can override umask even when a directory is created with mode 0777.
+            const directory = path.join(probe, 'directory');
+            fs.mkdirSync(directory);
+            defaultDirectoryMode = formatMode(fs.statSync(directory));
+            try {
+                fs.symlinkSync('missing', path.join(probe, 'link'), 'file');
+                canCreateSymlinks = true;
+            } catch {
+                canCreateSymlinks = false;
+            }
         } finally {
             tl.rmRF(probe);
         }
@@ -209,7 +221,7 @@ describe('ZIP fixture behaviour tests', function () {
                             const extract = async (): Promise<string> => variant === 'extractZip'
                                 ? ziputil.extractZip(archive, options)
                                 : ziputil.extractZipSync(archive, options);
-                            const outcome = expectedOutcome(scenario, scenarios);
+                            const outcome = expectedOutcome(scenario, scenarios, defaultDirectoryMode);
                             if (scenario.repeat) {
                                 await extract();
                             }

@@ -1,19 +1,19 @@
 {
-    "$comment": "Expected results for zipfixturetests.ts. Trees list the whole work directory, which contains the 'output' extraction directory. Modes assume umask 022 and are checked on non-Windows only. An error without a tree means the work directory must be unchanged. See README.md.",
+    "$comment": "Expected results for zipfixturetests.ts. Trees list the whole work directory, which contains the 'output' extraction directory. Modes assume umask 022 and are checked on non-Windows only; 'default' means the mode of a normally created directory on this filesystem, including inherited default ACLs. An error without a tree means the work directory must be unchanged. See README.md.",
     "fixtures": {
         "infozip-basic.zip": [
             {
                 "name": "extracts files, directories, implicit parents and CP437-decoded names",
                 "tree": {
-                    "output": { "type": "directory", "mode": "0755" },
+                    "output": { "type": "directory", "mode": "default" },
                     "output/README.txt": { "type": "file", "content": "hello\n", "mode": "0644" },
                     "output/caf├⌐": { "type": "directory", "mode": "0755" },
                     "output/caf├⌐/µùÑµ£¼.txt": { "type": "file", "content": "unicode\n", "mode": "0644" },
                     "output/docs": { "type": "directory", "mode": "0755" },
                     "output/docs/empty": { "type": "directory", "mode": "0755" },
                     "output/docs/guide.md": { "type": "file", "content": "# Guide\n", "mode": "0644" },
-                    "output/implicit": { "type": "directory", "mode": "0755" },
-                    "output/implicit/deep": { "type": "directory", "mode": "0755" },
+                    "output/implicit": { "type": "directory", "mode": "default" },
+                    "output/implicit/deep": { "type": "directory", "mode": "default" },
                     "output/implicit/deep/file.txt": { "type": "file", "content": "implicit\n", "mode": "0644" }
                 }
             },
@@ -21,18 +21,18 @@
                 "name": "keeps existing files when overwrite is false",
                 "options": { "overwrite": false },
                 "setup": [
-                    { "path": "output/README.txt", "type": "file", "content": "existing\n" }
+                    { "path": "output/README.txt", "type": "file", "content": "existing\n", "mode": "0644" }
                 ],
                 "tree": {
-                    "output": { "type": "directory", "mode": "0755" },
+                    "output": { "type": "directory", "mode": "default" },
                     "output/README.txt": { "type": "file", "content": "existing\n", "mode": "0644" },
                     "output/caf├⌐": { "type": "directory", "mode": "0755" },
                     "output/caf├⌐/µùÑµ£¼.txt": { "type": "file", "content": "unicode\n", "mode": "0644" },
                     "output/docs": { "type": "directory", "mode": "0755" },
                     "output/docs/empty": { "type": "directory", "mode": "0755" },
                     "output/docs/guide.md": { "type": "file", "content": "# Guide\n", "mode": "0644" },
-                    "output/implicit": { "type": "directory", "mode": "0755" },
-                    "output/implicit/deep": { "type": "directory", "mode": "0755" },
+                    "output/implicit": { "type": "directory", "mode": "default" },
+                    "output/implicit/deep": { "type": "directory", "mode": "default" },
                     "output/implicit/deep/file.txt": { "type": "file", "content": "implicit\n", "mode": "0644" }
                 }
             },
@@ -77,7 +77,7 @@
             {
                 "name": "extracts deflated entries with data descriptors",
                 "tree": {
-                    "output": { "type": "directory", "mode": "0755" },
+                    "output": { "type": "directory", "mode": "default" },
                     "output/README.txt": { "type": "file", "content": "hello\n", "mode": "0644" },
                     "output/docs": { "type": "directory", "mode": "0755" },
                     "output/docs/empty": { "type": "directory", "mode": "0755" },
@@ -89,7 +89,7 @@
             {
                 "name": "restores file and directory modes, keeping sticky and dropping setuid",
                 "tree": {
-                    "output": { "type": "directory", "mode": "0755" },
+                    "output": { "type": "directory", "mode": "default" },
                     "output/dirs": { "type": "directory", "mode": "0755" },
                     "output/dirs/owner": { "type": "directory", "mode": "0700" },
                     "output/dirs/owner/file.txt": { "type": "file", "content": "owner\n", "mode": "0644" },
@@ -117,22 +117,22 @@
                 "name": "uses adm-zip default modes when keepOriginalPermission is false",
                 "options": { "keepOriginalPermission": false },
                 "tree": {
-                    "output": { "type": "directory", "mode": "0755" },
-                    "output/dirs": { "type": "directory", "mode": "0755" },
-                    "output/dirs/owner": { "type": "directory", "mode": "0755" },
+                    "output": { "type": "directory", "mode": "default" },
+                    "output/dirs": { "type": "directory", "mode": "default" },
+                    "output/dirs/owner": { "type": "directory", "mode": "default" },
                     "output/dirs/owner/file.txt": { "type": "file", "content": "owner\n", "mode": "0666" },
-                    "output/dirs/ro": { "type": "directory", "mode": "0755" },
+                    "output/dirs/ro": { "type": "directory", "mode": "default" },
                     "output/dirs/ro/file.txt": { "type": "file", "content": "ro\n", "mode": "0666" },
-                    "output/dirs/sticky": { "type": "directory", "mode": "0755" },
-                    "output/dirs/zero": { "type": "directory", "mode": "0755" },
+                    "output/dirs/sticky": { "type": "directory", "mode": "default" },
+                    "output/dirs/zero": { "type": "directory", "mode": "default" },
                     "output/dirs/zero/file.txt": { "type": "file", "content": "zero dir\n", "mode": "0666" },
-                    "output/files": { "type": "directory", "mode": "0755" },
+                    "output/files": { "type": "directory", "mode": "default" },
                     "output/files/exec.sh": { "type": "file", "content": "#!/bin/sh\necho ok\n", "mode": "0666" },
                     "output/files/private.txt": { "type": "file", "content": "private\n", "mode": "0666" },
                     "output/files/readonly.txt": { "type": "file", "content": "readonly\n", "mode": "0666" },
                     "output/files/setuid.sh": { "type": "file", "content": "setuid\n", "mode": "0666" },
                     "output/files/zero.txt": { "type": "file", "content": "zero\n", "mode": "0666" },
-                    "output/late": { "type": "directory", "mode": "0755" },
+                    "output/late": { "type": "directory", "mode": "default" },
                     "output/late/child.txt": { "type": "file", "content": "late\n", "mode": "0666" }
                 }
             }
@@ -142,7 +142,7 @@
                 "name": "creates links to a file, a directory, a missing target and from a read-only directory",
                 "symlinks": true,
                 "tree": {
-                    "output": { "type": "directory", "mode": "0755" },
+                    "output": { "type": "directory", "mode": "default" },
                     "output/dangling": { "type": "symlink", "target": "missing.txt" },
                     "output/dir": { "type": "directory", "mode": "0755" },
                     "output/dir/inner.txt": { "type": "file", "content": "inner\n", "mode": "0644" },
@@ -173,10 +173,10 @@
             {
                 "name": "extracts backslash-separated DOS entries with 0644 & ~umask",
                 "tree": {
-                    "output": { "type": "directory", "mode": "0755" },
+                    "output": { "type": "directory", "mode": "default" },
                     "output/readme.txt": { "type": "file", "content": "windows\n", "mode": "0644" },
                     "output/readonly.txt": { "type": "file", "content": "readonly\n", "mode": "0644" },
-                    "output/sub": { "type": "directory", "mode": "0755" },
+                    "output/sub": { "type": "directory", "mode": "default" },
                     "output/sub/nested.txt": { "type": "file", "content": "nested\n", "mode": "0644" },
                     "output/unicodé ✓.txt": { "type": "file", "content": "unicode\n", "mode": "0644" }
                 }
@@ -185,10 +185,10 @@
                 "name": "uses world-writable files when keepOriginalPermission is false",
                 "options": { "keepOriginalPermission": false },
                 "tree": {
-                    "output": { "type": "directory", "mode": "0755" },
+                    "output": { "type": "directory", "mode": "default" },
                     "output/readme.txt": { "type": "file", "content": "windows\n", "mode": "0666" },
                     "output/readonly.txt": { "type": "file", "content": "readonly\n", "mode": "0666" },
-                    "output/sub": { "type": "directory", "mode": "0755" },
+                    "output/sub": { "type": "directory", "mode": "default" },
                     "output/sub/nested.txt": { "type": "file", "content": "nested\n", "mode": "0666" },
                     "output/unicodé ✓.txt": { "type": "file", "content": "unicode\n", "mode": "0666" }
                 }
@@ -198,11 +198,11 @@
             {
                 "name": "extracts DOS entries, including an empty directory, with 0644 & ~umask",
                 "tree": {
-                    "output": { "type": "directory", "mode": "0755" },
-                    "output/empty": { "type": "directory", "mode": "0755" },
+                    "output": { "type": "directory", "mode": "default" },
+                    "output/empty": { "type": "directory", "mode": "default" },
                     "output/readme.txt": { "type": "file", "content": "windows\n", "mode": "0644" },
                     "output/readonly.txt": { "type": "file", "content": "readonly\n", "mode": "0644" },
-                    "output/sub": { "type": "directory", "mode": "0755" },
+                    "output/sub": { "type": "directory", "mode": "default" },
                     "output/sub/nested.txt": { "type": "file", "content": "nested\n", "mode": "0644" },
                     "output/unicodé ✓.txt": { "type": "file", "content": "unicode\n", "mode": "0644" }
                 }
@@ -212,7 +212,7 @@
             {
                 "name": "creates only the destination directory",
                 "tree": {
-                    "output": { "type": "directory", "mode": "0755" }
+                    "output": { "type": "directory", "mode": "default" }
                 }
             }
         ],
@@ -220,7 +220,7 @@
             {
                 "name": "decodes CP437, UTF-8 flagged and Info-ZIP Unicode Path names",
                 "tree": {
-                    "output": { "type": "directory", "mode": "0755" },
+                    "output": { "type": "directory", "mode": "default" },
                     "output/café.txt": { "type": "file", "content": "cp437\n", "mode": "0644" },
                     "output/Ω-path.txt": { "type": "file", "content": "unicode path\n", "mode": "0644" },
                     "output/✓-utf8.txt": { "type": "file", "content": "utf8\n", "mode": "0644" }
@@ -231,11 +231,11 @@
             {
                 "name": "treats the DOS directory flag as a directory and ignores the DOS read-only flag",
                 "tree": {
-                    "output": { "type": "directory", "mode": "0755" },
-                    "output/folder": { "type": "directory", "mode": "0755" },
+                    "output": { "type": "directory", "mode": "default" },
+                    "output/folder": { "type": "directory", "mode": "default" },
                     "output/folder/file.txt": { "type": "file", "content": "in folder\n", "mode": "0644" },
-                    "output/nested": { "type": "directory", "mode": "0755" },
-                    "output/nested/deep": { "type": "directory", "mode": "0755" },
+                    "output/nested": { "type": "directory", "mode": "default" },
+                    "output/nested/deep": { "type": "directory", "mode": "default" },
                     "output/nested/deep/file.txt": { "type": "file", "content": "implicit\n", "mode": "0644" },
                     "output/readonly.txt": { "type": "file", "content": "readonly\n", "mode": "0644" }
                 }
@@ -245,7 +245,7 @@
             {
                 "name": "keeps NFD names and extracts __MACOSX AppleDouble entries as regular files",
                 "tree": {
-                    "output": { "type": "directory", "mode": "0755" },
+                    "output": { "type": "directory", "mode": "default" },
                     "output/__MACOSX": { "type": "directory", "mode": "0755" },
                     "output/__MACOSX/folder": { "type": "directory", "mode": "0755" },
                     "output/__MACOSX/folder/._cafe\u0301.txt": { "type": "file", "content": "\u0000\u0005\u0016\u0007\u0000\u0002\u0000\u0000Mac OS X        \u0000\u0000", "mode": "0644" },
@@ -288,7 +288,7 @@
             {
                 "name": "extracts names differing only by case as separate files",
                 "tree": {
-                    "output": { "type": "directory", "mode": "0755" },
+                    "output": { "type": "directory", "mode": "default" },
                     "output/README.txt": { "type": "file", "content": "upper\n", "mode": "0644" },
                     "output/Readme.txt": { "type": "file", "content": "mixed\n", "mode": "0644" }
                 },
@@ -308,7 +308,7 @@
             {
                 "name": "extracts ../ and absolute entry names inside the destination",
                 "tree": {
-                    "output": { "type": "directory", "mode": "0755" },
+                    "output": { "type": "directory", "mode": "default" },
                     "output/absolute.txt": { "type": "file", "content": "absolute\n", "mode": "0644" },
                     "output/backslash.txt": { "type": "file", "content": "backslash\n", "mode": "0644" },
                     "output/parent.txt": { "type": "file", "content": "parent\n", "mode": "0644" },
@@ -321,7 +321,7 @@
                 "name": "fails on a CRC mismatch, keeping entries extracted before it",
                 "error": "CRC32 checksum failed",
                 "tree": {
-                    "output": { "type": "directory", "mode": "0755" },
+                    "output": { "type": "directory", "mode": "default" },
                     "output/good.txt": { "type": "file", "content": "good\n", "mode": "0644" }
                 }
             }

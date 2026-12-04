@@ -5,6 +5,9 @@ archive listed in [expected.json](expected.json) with both functions. It then co
 expected result: entry type, content, symbolic link target and, on non-Windows platforms, mode. For errors, it checks
 the error message and that the work directory is unchanged, unless the scenario lists the partial result.
 
+CI runs the fixture tests on Windows, Linux and macOS. Symlink scenarios are skipped when the test account cannot create
+symbolic links; Unix mode checks run only on non-Windows platforms.
+
 The archives are checked in, so they do not depend on `adm-zip`. Any change to the helper or an `adm-zip` upgrade that
 changes the result shows up as a failing test and, once accepted, as a diff to `expected.json`.
 
@@ -19,12 +22,15 @@ changes the result shows up as a failing test and, once accepted, as a diff to `
 | `setup` | Paths created in the work directory before extraction: `{ path, type: file \| directory \| symlink, content, mode, target, linkType }`. |
 | `repeat` | Extract twice into the same destination; the expected outcome is for the second extraction. |
 | `symlinks` | The scenario creates symbolic links, so it is skipped where the process cannot create them, for example on Windows without Developer Mode. |
-| `tree` | Every path in the work directory after extraction: `{ type, content, target, mode }`. `mode` is octal, including special bits. |
+| `tree` | Every path in the work directory after extraction: `{ type, content, target, mode }`. `mode` is octal, including special bits, or `"default"` for filesystem-default directories. |
 | `treeFrom` | Use the `tree` of another scenario of the same archive. |
 | `error` | Regular expression for the error. Without a `tree`, the work directory must be unchanged. |
 | `platforms` | Outcome (`tree`, `treeFrom` or `error`) replacing the default on a `process.platform` value. |
 
-Modes assume umask `022`, which the tests set.
+Modes assume umask `022`, which the tests set. Directories with no restored archived mode use `"default"`:
+the tests measure normal directory creation on the test filesystem, including inherited default ACLs.
+This can be `0775` rather than `0755` on Linux CI agents, even with umask `022`.
+Archived modes and all file modes are still checked exactly.
 
 ## How the archives were produced
 
