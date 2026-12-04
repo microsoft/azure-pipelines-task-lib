@@ -153,6 +153,46 @@ function lstatWithoutSymlinkAncestors(root: string, parts: string[]): fs.Stats |
 }
 
 /**
+ * Rejects existing destination paths that adm-zip would refuse to extract through: a file or symlink in place of a
+ * needed directory, or a symlink in place of a file entry. adm-zip@0.6.1 reports these with a message template that
+ * keeps the first reported path for the rest of the process, so they are reported here with the correct path.
+ */
+function validateExistingPaths(entries: { name: string, parts: string[], isDirectory: boolean, isLink: boolean }[], root: string): void {
+    for (const entry of entries) {
+        for (let length = 1; length <= entry.parts.length; length++) {
+            const isLast = length === entry.parts.length;
+            // Existing paths at link locations are replaced or kept by createSymlinks.
+            if (isLast && entry.isLink) {
+                break;
+            }
+            const existingPath = path.join(root, ...entry.parts.slice(0, length));
+            const stats = lstatIfExists(existingPath);
+            if (!stats) {
+                break;
+            }
+            // Directories at file paths are reported as LIB_PathIsNotAFile before this check.
+            const allowed = isLast && !entry.isDirectory ? !stats.isSymbolicLink() : stats.isDirectory();
+            if (!allowed) {
+                throw new Error(_loc('LIB_ZipFileInTheWay', entry.name, existingPath));
+            }
+        }
+    }
+}
+
+/** Reads the umask without briefly clearing it, unlike process.umask() on Node.js. */
+function currentUmask(): number {
+    try {
+        const match = /^Umask:\s*([0-7]+)$/m.exec(fs.readFileSync('/proc/self/status', 'utf8'));
+        if (match) {
+            return parseInt(match[1], 8);
+        }
+    } catch {
+        // Not Linux, or /proc is unavailable.
+    }
+    return process.umask();
+}
+
+/**
  * Resolves target relative to start, following archived links and resolving `..` after them (POSIX semantics).
  * Returns undefined if resolution leaves the destination, loops, or passes through a pre-existing destination symlink.
  * Every component of start is also checked, so an unresolved or symlinked starting directory is rejected.
@@ -298,10 +338,12 @@ export interface ExtractZipOptions {
     overwrite?: boolean;
     /**
      * Whether archived Unix permissions are restored. Defaults to true, matching extract-zip@2.0.1.
-     * Set to false to use adm-zip's default modes. Restored modes bypass umask, and files without
-     * permission metadata fall back to 0o666 in adm-zip@0.6.1. Directories without restored modes
-     * use filesystem defaults, including umask and inherited default ACLs. Explicit 000 modes with Unix
-     * file-type metadata are preserved. This is not exact mode/umask parity.
+     * Set to false to use adm-zip's default modes (0o666 for files, regardless of umask). Restored modes bypass
+     * umask. Setuid and setgid bits are dropped; the sticky bit is kept on directories only. Files without
+     * permission metadata, such as entries made on DOS or Windows, get 0o644 filtered by umask, matching
+     * extract-zip@2.0.1. Directories without restored modes use filesystem defaults, including umask and
+     * inherited default ACLs. Explicit 000 modes with Unix file-type metadata are preserved.
+     * This is not exact mode/umask parity.
      * Directory modes are restored deepest-first after regular entries and symbolic links are created.
      * Existing archived directories temporarily gain owner access so repeated extraction can replace their contents.
      */
@@ -318,7 +360,8 @@ export interface CreateZipOptions {
 
 /**
  * Extracts a ZIP synchronously and returns the destination.
- * Rejects existing non-file paths for file entries before extracting any entries.
+ * Rejects existing non-file paths for file entries, and existing files or symlinks where an entry needs a directory,
+ * before extracting any entries.
  * Rejects normalized destination collisions and files occupying other entries' parent directories before extraction.
  * Existing files are overwritten unless overwrite is false.
  * Decodes UTF-8 and CP437 names, honoring valid Info-ZIP Unicode Path extra fields.
@@ -400,7 +443,9 @@ export function extractZipSync(file: string, destination: string | ExtractZipOpt
         if (!entry.isDirectory) {
             fileEntries.push(entry);
         } else if (keepOriginalPermission && (entry.header.attr >>> 16) !== 0) {
-            directoryPermissions.push({ parts: entryPathParts(entry.entryName), mode: entry.header.fileAttr });
+            // adm-zip's fileAttr drops the sticky bit; keep it so world-writable directories stay protected.
+            // Setuid and setgid bits are still dropped.
+            directoryPermissions.push({ parts: entryPathParts(entry.entryName), mode: (entry.header.attr >>> 16) & 0o1777 });
             // A zero mode makes adm-zip skip directory chmod, without changing file permissions.
             entry.header.attr &= ~(0o777 << 16);
         }
@@ -426,6 +471,7 @@ export function extractZipSync(file: string, destination: string | ExtractZipOpt
             parts: link.parts,
             isDirectory: false
         }))));
+        let fallbackFileMode: number | undefined;
         for (const entry of fileEntries) {
             const hasUnixMode = (entry.header.attr >>> 16) !== 0;
             // Match adm-zip's rooted normalization, including backslashes and traversal segments.
@@ -434,8 +480,16 @@ export function extractZipSync(file: string, destination: string | ExtractZipOpt
             if (fs.existsSync(outputPath) && !fs.statSync(outputPath).isFile()) {
                 throw new Error(_loc('LIB_PathIsNotAFile', outputPath));
             }
+            let mode = entry.header.fileAttr;
+            if (keepOriginalPermission && !hasUnixMode) {
+                // Like extract-zip@2.0.1, files without Unix modes (such as DOS/Windows-made entries) get 0o644
+                // filtered by umask, rather than adm-zip's world-writable 0o666.
+                fallbackFileMode ??= 0o644 & ~currentUmask();
+                mode = fallbackFileMode;
+                entry.header.attr = (entry.header.attr | (mode << 16)) >>> 0;
+            }
             // adm-zip treats a zero mode as absent; Unix file-type bits distinguish an explicit 000 mode.
-            if (keepOriginalPermission && hasUnixMode && entry.header.fileAttr === 0 &&
+            if (keepOriginalPermission && mode === 0 &&
                 (overwrite || !fs.existsSync(outputPath))) {
                 zeroPermissionFiles.push(outputPath);
             }
@@ -443,6 +497,8 @@ export function extractZipSync(file: string, destination: string | ExtractZipOpt
                 entry.getData = entry.getData.bind(entry, password);
             }
         }
+        validateExistingPaths(otherEntries.map(entry => ({ ...entry, isLink: false }))
+            .concat(symlinks.map(link => ({ name: link.name, parts: link.parts, isDirectory: false, isLink: true }))), root);
         // adm-zip creates directories only per entry, so an empty archive would otherwise leave dir missing.
         fs.mkdirSync(options.dir, { recursive: true });
         extracting = true;

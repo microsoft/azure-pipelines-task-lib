@@ -876,7 +876,8 @@ describe('ZIP utility tests', function () {
                                 keepOriginalPermission === false ? 0o666 : 0);
                             assert.strictEqual(fs.statSync(path.join(destination, 'missing')).mode & 0o777,
                                 defaultDirectoryMode);
-                            assert.strictEqual(fs.statSync(path.join(destination, 'missing', 'data.txt')).mode & 0o777, 0o666);
+                            assert.strictEqual(fs.statSync(path.join(destination, 'missing', 'data.txt')).mode & 0o777,
+                                keepOriginalPermission === false ? 0o666 : 0o644 & ~process.umask());
                         }
                     } finally {
                         fs.chmodSync = chmodSync;
@@ -958,10 +959,11 @@ describe('ZIP utility tests', function () {
                         chmodSync(file, mode);
                     };
                     try {
+                        const inTheWay = new RegExp(`Cannot extract ZIP entry '${redirect}/child/' because there is a file or symbolic link in the way`);
                         for (const overwrite of [undefined, false, true]) {
                             const options = { dir: destination, overwrite };
-                            assert.throws(() => ziputil.extractZipSync(archive, options), /There is a file in the way/);
-                            await assert.rejects(tl.extractZip(archive, options), /There is a file in the way/);
+                            assert.throws(() => ziputil.extractZipSync(archive, options), inTheWay);
+                            await assert.rejects(tl.extractZip(archive, options), inTheWay);
                             assert.strictEqual(fs.statSync(outsideChild).mode & 0o777, outsideMode);
                             assert.deepStrictEqual(chmodPaths, []);
                             assert.deepStrictEqual(fs.readdirSync(outsideChild), ['kept.txt']);

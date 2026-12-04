@@ -41,6 +41,7 @@
         "toolrunnerexternaloutputtests.ts",
         "toolrunnerTestsWithExecAsync.ts",
         "vaulttests.ts",
+        "zipfixturetests.ts",
         "ziputilitytests.ts"
     ]
 }
