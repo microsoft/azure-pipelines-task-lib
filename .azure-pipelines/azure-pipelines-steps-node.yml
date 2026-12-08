@@ -10,7 +10,7 @@ steps:
 
 - task: NpmAuthenticate@0
   inputs:
-    workingFile: .npmrc
+    workingFile: node/.npmrc
 
 - script: npm ci
   displayName: (task-lib) npm ci
@@ -64,7 +64,7 @@ steps:
 
   - task: NpmAuthenticate@0
     inputs:
-      workingFile: .npmrc
+      workingFile: powershell/.npmrc
 
   - script: npm ci
     displayName: (VstsTaskSdk) npm ci
