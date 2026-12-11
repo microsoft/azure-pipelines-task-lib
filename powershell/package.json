@@ -3,6 +3,7 @@
   "version": "0.22.2",
   "private": true,
   "scripts": {
+    "install:auth": "artifacts-npm-credprovider && npm ci",
     "build": "node make.js build",
     "test": "node make.js test"
   },
