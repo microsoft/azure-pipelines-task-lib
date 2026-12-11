@@ -1,5 +1,27 @@
 # Instructions for Contributing Code
 
+## Installing dependencies
+
+The `node` and `powershell` packages use the Azure Artifacts `tasks` npm feed,
+configured in the `.npmrc` beside each package's `package.json`.
+
+Install the credential provider once:
+
+```shell
+npm install --global @microsoft/artifacts-npm-credprovider --registry=https://registry.npmjs.org/
+```
+
+From either the `node` or `powershell` directory, run:
+
+```shell
+npm run install:auth
+```
+
+This refreshes credentials before running `npm ci` to install dependencies from
+the lockfile. Complete sign-in if prompted. Keep credentials in your user-level
+npm configuration, never in the repository's `.npmrc` files. CI continues to use
+`NpmAuthenticate@0` and `npm ci`.
+
 ## Contributing bug fixes
 
 We are currently accepting contributions in the form of bug fixes. A bug must have an issue tracking it in the issue tracker. Your pull request should include a link to the bug that you are fixing. If you've submitted a PR for a bug, please post a comment in the bug to avoid duplication of effort.

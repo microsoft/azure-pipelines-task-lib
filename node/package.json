@@ -5,6 +5,7 @@
   "main": "./task.js",
   "typings": "./task.d.ts",
   "scripts": {
+    "install:auth": "artifacts-npm-credprovider && npm ci",
     "build": "node make.js build",
     "test:prepare": "node make.js testprepare",
     "test:run": "node make.js testrun",
