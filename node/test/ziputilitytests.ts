@@ -384,13 +384,48 @@ describe('ZIP utility tests', function () {
                 await assertLinkExtraction(destination, () => tl.extractZip(archive, destination));
                 assert.strictEqual(fs.readFileSync(path.join(destination, 'target.txt'), 'utf8'), 'target content');
                 if (symlinkErrorCode) {
-                    assertDirectoryEntries(destination, ['target.txt']);
+                    assertDirectoryEntries(destination, ['link', 'target.txt']);
+                    assert(fs.lstatSync(path.join(destination, 'link')).isFile());
+                    assert.strictEqual(fs.readFileSync(path.join(destination, 'link'), 'utf8'), 'existing link path');
                 } else {
                     assert.strictEqual(readLink(path.join(destination, 'link')), 'target.txt');
                     assert.strictEqual(fs.readFileSync(path.join(destination, 'link'), 'utf8'), 'target content');
                 }
             }
         });
+
+        for (const code of ['EPERM', 'EACCES', 'ENOSYS', 'ENOTSUP']) {
+            it(`preserves an existing file when symbolic link creation fails with ${code} through both APIs`, async function () {
+                writeArchive([{ name: 'target.txt', content: 'target content' }, { name: 'link', link: 'target.txt' }]);
+                fs.mkdirSync(destination);
+                const linkPath = path.join(destination, 'link');
+                fs.writeFileSync(linkPath, 'existing link path');
+                const descriptor = Object.getOwnPropertyDescriptor(fs, 'symlinkSync')!;
+                const failure = Object.assign(new Error('Cannot create symbolic link'), { code });
+                Object.defineProperty(fs, 'symlinkSync', {
+                    ...descriptor,
+                    value() {
+                        assert(fs.lstatSync(linkPath).isFile());
+                        assert.strictEqual(fs.readFileSync(linkPath, 'utf8'), 'existing link path');
+                        throw failure;
+                    }
+                });
+                try {
+                    for (const extract of [ziputil.extractZipSync, tl.extractZip]) {
+                        for (const overwrite of [undefined, true]) {
+                            await assert.rejects(async () => extract(archive, { dir: destination, overwrite }),
+                                error => error === failure);
+                            assertDirectoryEntries(destination, ['link', 'target.txt']);
+                            assert(fs.lstatSync(linkPath).isFile());
+                            assert.strictEqual(fs.readFileSync(linkPath, 'utf8'), 'existing link path');
+                            assert.strictEqual(fs.readFileSync(path.join(destination, 'target.txt'), 'utf8'), 'target content');
+                        }
+                    }
+                } finally {
+                    Object.defineProperty(fs, 'symlinkSync', descriptor);
+                }
+            });
+        }
 
         it('rejects an existing directory at a link path before extracting', async function () {
             writeArchive([{ name: 'target.txt', content: 'target content' }, { name: 'link', link: 'target.txt' }]);
@@ -1146,10 +1181,12 @@ describe('ZIP utility tests', function () {
                                 };
                                 fs.symlinkSync = (target, link, type) => {
                                     assert.strictEqual(type, 'file');
-                                    assert.strictEqual(target, link === path.join(folder, 'link') ? 'target.txt' : '../target.txt');
+                                    const parent = path.basename(path.dirname(link)).startsWith('.zip-symlink-')
+                                        ? path.dirname(path.dirname(link)) : path.dirname(link);
+                                    assert.strictEqual(target, parent === folder ? 'target.txt' : '../target.txt');
                                     assert(modeOf(folder) & 0o200, 'parent mode must not be restored before writing links');
                                     assert(modeOf(path.dirname(link)) & 0o200, 'link directory must be writable');
-                                    fs.copyFileSync(path.resolve(path.dirname(link), target), link, fs.constants.COPYFILE_EXCL);
+                                    fs.copyFileSync(path.resolve(parent, target), link, fs.constants.COPYFILE_EXCL);
                                 };
                             } else {
                                 nativeChmod(probe, 0o555);
