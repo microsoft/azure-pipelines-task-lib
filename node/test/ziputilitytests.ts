@@ -10,6 +10,13 @@ import * as tl from '../_build/task';
 import * as ziputil from '../_build/ziputility';
 import testutil = require('./testutil');
 
+const isWindows = process.platform === 'win32';
+
+function assertDirectoryEntries(directory: string, expected: string[]): void {
+    // macOS filesystems can return decomposed Unicode names.
+    assert.deepStrictEqual(fs.readdirSync(directory).map(name => name.normalize('NFC')).sort(), expected.slice().sort());
+}
+
 describe('ZIP utility tests', function () {
     let workDir: string;
     let source: string;
@@ -69,27 +76,54 @@ describe('ZIP utility tests', function () {
         assertExtracted();
     });
 
-    (process.platform === 'win32' ? describe.skip : describe)('closed stdin writes', function () {
+    describe('output writes to descriptor 0', function () {
         for (const helper of ['createZipSync', 'createZip', 'extractZipSync', 'extractZip']) {
             it(`${helper} reports descriptor 0 instead of succeeding with an empty output`, function () {
                 const zip = new AdmZip();
                 zip.addFile('file.txt', Buffer.from('nonempty content'));
                 fs.writeFileSync(archive, zip.toBuffer());
-                const args = helper.startsWith('create') ? [source, archive] : [archive, destination];
+                const creating = helper.startsWith('create');
+                const args = creating ? [source, archive] : [archive, destination];
+                const output = creating ? archive : path.join(destination, 'file.txt');
+                if (isWindows && !creating) {
+                    fs.mkdirSync(destination);
+                    fs.writeFileSync(output, '');
+                }
                 const script = `
                     const assert = require('assert');
                     const fs = require('fs');
                     const ziputil = require(${JSON.stringify(require.resolve('../_build/ziputility'))});
                     (async () => {
-                        fs.closeSync(0);
-                        const probe = fs.openSync('/dev/null', 'r');
-                        assert.strictEqual(probe, 0, 'output must be able to receive descriptor 0');
-                        fs.closeSync(probe);
+                        let opened = 0;
+                        let closed = 0;
+                        if (process.platform === 'win32') {
+                            // Windows may reserve descriptor 0 even after closing stdin.
+                            const openSync = fs.openSync;
+                            const closeSync = fs.closeSync;
+                            fs.openSync = (file, flags, ...rest) => {
+                                if (file === ${JSON.stringify(output)} && flags === 'w') {
+                                    opened++;
+                                    return 0;
+                                }
+                                return openSync(file, flags, ...rest);
+                            };
+                            fs.closeSync = fd => fd === 0 ? ++closed : closeSync(fd);
+                        } else {
+                            fs.closeSync(0);
+                            const probe = fs.openSync(${JSON.stringify(archive)}, 'r');
+                            assert.strictEqual(probe, 0, 'output must be able to receive descriptor 0');
+                            fs.closeSync(probe);
+                        }
                         await assert.rejects(
                             async () => ziputil[${JSON.stringify(helper)}](...${JSON.stringify(args)}),
                             /file descriptor 0/
                         );
-                        assert.throws(() => fs.fstatSync(0), { code: 'EBADF' }, 'descriptor 0 must not leak');
+                        if (process.platform === 'win32') {
+                            assert(opened > 0);
+                            assert.strictEqual(closed, opened, 'each descriptor 0 returned must be closed');
+                        } else {
+                            assert.throws(() => fs.fstatSync(0), { code: 'EBADF' }, 'descriptor 0 must not leak');
+                        }
                     })().catch(error => { console.error(error); process.exitCode = 1; });
                 `;
                 const result = childProcess.spawnSync(process.execPath, ['-e', script], {
@@ -116,23 +150,29 @@ describe('ZIP utility tests', function () {
             'AAAAAAAAAAD/obUAAABuZXN0ZWQvdXBQSwECHgMKAAAAAAAAACFQSbqkAAoAAAAKAAAABAAAAAAAAAAAAAAA/6HpAAAAbGlua1BLAQIeAwoA' +
             'AAAAAAAAIVAQequ6AwAAAAMAAAAHAAAAAAAAAAAAAAD/oRUBAABkaXJsaW5rUEsFBgAAAAAHAAcAeAEAAD0BAAAAAA==';
 
-        let canCreateSymlinks: boolean;
+        let symlinkErrorCode: string | undefined;
 
         before(function () {
             const probe = fs.mkdtempSync(path.join(testutil.getTestTemp(), 'symlink-probe-'));
             try {
                 fs.symlinkSync('missing', path.join(probe, 'link'), 'file');
-                canCreateSymlinks = true;
-            } catch {
-                canCreateSymlinks = false;
+            } catch (error) {
+                if (error.code === 'EPERM' || error.code === 'EACCES' || error.code === 'ENOSYS' ||
+                    error.code === 'ENOTSUP') {
+                    symlinkErrorCode = error.code;
+                } else {
+                    throw error;
+                }
             } finally {
-                tl.rmRF(probe);
+                fs.rmSync(probe, { recursive: true });
             }
         });
 
-        function requireSymlinks(context: Mocha.Context): void {
-            if (!canCreateSymlinks) {
-                context.skip();
+        async function assertLinkExtraction(output: string, extract: () => string | Promise<string>): Promise<void> {
+            if (symlinkErrorCode) {
+                await assert.rejects(async () => extract(), { code: symlinkErrorCode });
+            } else {
+                assert.strictEqual(await extract(), output);
             }
         }
 
@@ -155,8 +195,7 @@ describe('ZIP utility tests', function () {
             return fs.readlinkSync(linkPath).replace(/\\/g, '/');
         }
 
-        it('restores links from a real Info-ZIP archive through both APIs', async function () {
-            requireSymlinks(this);
+        it('restores links from a real Info-ZIP archive or reports an OS denial through both APIs', async function () {
             fs.writeFileSync(archive, Buffer.from(infoZipArchive, 'base64'));
             const entries = new AdmZip(archive).getEntries();
             const linkEntries = entries.filter(entry => ((entry.header.attr >>> 16) & 0xf000) === 0xa000);
@@ -164,10 +203,17 @@ describe('ZIP utility tests', function () {
             assert(entries.every(entry => (entry.header.made >>> 8) === 3));
 
             const syncDestination = path.join(workDir, 'sync-output');
-            assert.strictEqual(ziputil.extractZipSync(archive, { dir: syncDestination }), syncDestination);
-            assert.strictEqual(await tl.extractZip(archive, { dir: destination }), destination);
+            await assertLinkExtraction(syncDestination, () => ziputil.extractZipSync(archive, syncDestination));
+            await assertLinkExtraction(destination, () => tl.extractZip(archive, destination));
             for (const output of [syncDestination, destination]) {
-                assert.deepStrictEqual(fs.readdirSync(output).sort(), ['dir', 'dirlink', 'link', 'nested', 'target.txt']);
+                assert(fs.lstatSync(path.join(output, 'target.txt')).isFile());
+                assert.strictEqual(fs.readFileSync(path.join(output, 'target.txt'), 'utf8'), 'target content');
+                assert.strictEqual(fs.readFileSync(path.join(output, 'dir', 'inner.txt'), 'utf8'), 'inner content');
+                if (symlinkErrorCode) {
+                    assertDirectoryEntries(output, ['dir', 'nested', 'target.txt']);
+                    continue;
+                }
+                assertDirectoryEntries(output, ['dir', 'dirlink', 'link', 'nested', 'target.txt']);
                 assert.strictEqual(readLink(path.join(output, 'link')), 'target.txt');
                 assert.strictEqual(readLink(path.join(output, 'dirlink')), 'dir');
                 assert.strictEqual(readLink(path.join(output, 'nested', 'up')), '../target.txt');
@@ -175,12 +221,10 @@ describe('ZIP utility tests', function () {
                 assert.strictEqual(fs.readFileSync(path.join(output, 'nested', 'up'), 'utf8'), 'target content');
                 assert(fs.statSync(path.join(output, 'dirlink')).isDirectory());
                 assert.strictEqual(fs.readFileSync(path.join(output, 'dirlink', 'inner.txt'), 'utf8'), 'inner content');
-                assert(fs.lstatSync(path.join(output, 'target.txt')).isFile());
             }
         });
 
-        it('restores chained, dangling and non-ASCII contained links', async function () {
-            requireSymlinks(this);
+        it('restores chained, dangling and non-ASCII contained links or reports an OS denial', async function () {
             writeArchive([
                 { name: 'target.txt', content: 'target content' },
                 // POSIX requires sub to exist before resolving the following "..".
@@ -190,15 +234,20 @@ describe('ZIP utility tests', function () {
                 { name: 'dangling', link: 'missing.txt' }
             ]);
             const syncDestination = path.join(workDir, 'sync-output');
-            assert.strictEqual(ziputil.extractZipSync(archive, syncDestination), syncDestination);
-            assert.strictEqual(await tl.extractZip(archive, destination), destination);
+            await assertLinkExtraction(syncDestination, () => ziputil.extractZipSync(archive, syncDestination));
+            await assertLinkExtraction(destination, () => tl.extractZip(archive, destination));
             for (const output of [syncDestination, destination]) {
                 assert(fs.statSync(path.join(output, 'sub')).isDirectory());
+                assert.strictEqual(fs.readFileSync(path.join(output, 'target.txt'), 'utf8'), 'target content');
+                assert(!fs.existsSync(path.join(output, 'missing.txt')));
+                if (symlinkErrorCode) {
+                    assertDirectoryEntries(output, ['sub', 'target.txt']);
+                    continue;
+                }
                 assert.strictEqual(readLink(path.join(output, 'caf\u00e9')), 'second');
                 assert.strictEqual(readLink(path.join(output, 'second')), 'sub/../target.txt');
                 assert.strictEqual(readLink(path.join(output, 'dangling')), 'missing.txt');
                 assert.strictEqual(fs.readFileSync(path.join(output, 'caf\u00e9'), 'utf8'), 'target content');
-                assert(!fs.existsSync(path.join(output, 'missing.txt')));
             }
         });
 
@@ -281,9 +330,8 @@ describe('ZIP utility tests', function () {
         }
 
         it('rejects links resolving through a pre-existing destination symlink', async function () {
-            requireSymlinks(this);
             fs.mkdirSync(destination);
-            fs.symlinkSync(workDir, path.join(destination, 'escape'), 'dir');
+            fs.symlinkSync(workDir, path.join(destination, 'escape'), isWindows ? 'junction' : 'dir');
             fs.writeFileSync(path.join(workDir, 'outside.txt'), 'outside content');
             for (const entries of [
                 [{ name: 'link', link: 'escape/outside.txt' }],
@@ -325,20 +373,59 @@ describe('ZIP utility tests', function () {
             });
         }
 
-        it('replaces existing files and links at link paths by default and keeps them with overwrite: false', async function () {
-            requireSymlinks(this);
+        it('honors overwrite at link paths, including on hosts that deny link creation', async function () {
             writeArchive([{ name: 'target.txt', content: 'target content' }, { name: 'link', link: 'target.txt' }]);
             fs.mkdirSync(destination);
             fs.writeFileSync(path.join(destination, 'link'), 'existing link path');
             await tl.extractZip(archive, { dir: destination, overwrite: false });
             assert(fs.lstatSync(path.join(destination, 'link')).isFile());
             assert.strictEqual(fs.readFileSync(path.join(destination, 'link'), 'utf8'), 'existing link path');
-            await tl.extractZip(archive, destination);
-            assert.strictEqual(readLink(path.join(destination, 'link')), 'target.txt');
-            assert.strictEqual(fs.readFileSync(path.join(destination, 'link'), 'utf8'), 'target content');
-            await tl.extractZip(archive, destination);
-            assert.strictEqual(readLink(path.join(destination, 'link')), 'target.txt');
+            for (let attempt = 0; attempt < 2; attempt++) {
+                await assertLinkExtraction(destination, () => tl.extractZip(archive, destination));
+                assert.strictEqual(fs.readFileSync(path.join(destination, 'target.txt'), 'utf8'), 'target content');
+                if (symlinkErrorCode) {
+                    assertDirectoryEntries(destination, ['link', 'target.txt']);
+                    assert(fs.lstatSync(path.join(destination, 'link')).isFile());
+                    assert.strictEqual(fs.readFileSync(path.join(destination, 'link'), 'utf8'), 'existing link path');
+                } else {
+                    assert.strictEqual(readLink(path.join(destination, 'link')), 'target.txt');
+                    assert.strictEqual(fs.readFileSync(path.join(destination, 'link'), 'utf8'), 'target content');
+                }
+            }
         });
+
+        for (const code of ['EPERM', 'EACCES', 'ENOSYS', 'ENOTSUP']) {
+            it(`preserves an existing file when symbolic link creation fails with ${code} through both APIs`, async function () {
+                writeArchive([{ name: 'target.txt', content: 'target content' }, { name: 'link', link: 'target.txt' }]);
+                fs.mkdirSync(destination);
+                const linkPath = path.join(destination, 'link');
+                fs.writeFileSync(linkPath, 'existing link path');
+                const descriptor = Object.getOwnPropertyDescriptor(fs, 'symlinkSync')!;
+                const failure = Object.assign(new Error('Cannot create symbolic link'), { code });
+                Object.defineProperty(fs, 'symlinkSync', {
+                    ...descriptor,
+                    value() {
+                        assert(fs.lstatSync(linkPath).isFile());
+                        assert.strictEqual(fs.readFileSync(linkPath, 'utf8'), 'existing link path');
+                        throw failure;
+                    }
+                });
+                try {
+                    for (const extract of [ziputil.extractZipSync, tl.extractZip]) {
+                        for (const overwrite of [undefined, true]) {
+                            await assert.rejects(async () => extract(archive, { dir: destination, overwrite }),
+                                error => error === failure);
+                            assertDirectoryEntries(destination, ['link', 'target.txt']);
+                            assert(fs.lstatSync(linkPath).isFile());
+                            assert.strictEqual(fs.readFileSync(linkPath, 'utf8'), 'existing link path');
+                            assert.strictEqual(fs.readFileSync(path.join(destination, 'target.txt'), 'utf8'), 'target content');
+                        }
+                    }
+                } finally {
+                    Object.defineProperty(fs, 'symlinkSync', descriptor);
+                }
+            });
+        }
 
         it('rejects an existing directory at a link path before extracting', async function () {
             writeArchive([{ name: 'target.txt', content: 'target content' }, { name: 'link', link: 'target.txt' }]);
@@ -384,7 +471,7 @@ describe('ZIP utility tests', function () {
                         for (const output of [syncDestination, destination]) {
                             const outputFolder = path.join(output, folder);
                             assert(fs.statSync(outputFolder).isDirectory());
-                            assert.deepStrictEqual(fs.readdirSync(output), [folder]);
+                            assertDirectoryEntries(output, [folder]);
                             assert.deepStrictEqual(fs.readdirSync(outputFolder), includeChild ? ['file.txt'] : []);
                             if (includeChild) {
                                 assert.strictEqual(fs.readFileSync(path.join(outputFolder, 'file.txt'), 'utf8'), 'child content');
@@ -463,7 +550,7 @@ describe('ZIP utility tests', function () {
                     }
                 }
                 collectFiles(output);
-                assert.deepStrictEqual(actualFiles.sort(), expectedFiles.slice().sort());
+                assert.deepStrictEqual(actualFiles.map(name => name.normalize('NFC')).sort(), expectedFiles.slice().sort());
             }
         }
 
@@ -488,7 +575,7 @@ describe('ZIP utility tests', function () {
             assert.throws(() => ziputil.extractZipSync(archive, { dir: destination }), /Path is not a file/);
             await assert.rejects(tl.extractZip(archive, { dir: destination }), /Path is not a file/);
             assert.deepStrictEqual(fs.readdirSync(conflictingPath), []);
-            assert.deepStrictEqual(fs.readdirSync(destination), ['caf\u00e9']);
+            assertDirectoryEntries(destination, ['caf\u00e9']);
         });
 
         it('continues rejecting genuinely duplicate names after Unicode decoding', async function () {
@@ -521,7 +608,7 @@ describe('ZIP utility tests', function () {
             assert.deepStrictEqual(new AdmZip(archive).getEntries().map(entry => entry.entryName), names);
         }
 
-        const conflicts: { name: string, entries: string[], symlink?: string }[] = [
+        const pathPairs: { name: string, entries: string[], symlink?: string, caseVariant?: boolean }[] = [
             { name: 'dot-segment file aliases', entries: ['folder/../file.txt', 'file.txt'] },
             { name: 'root-clamped file aliases', entries: ['../file.txt', 'file.txt'] },
             { name: 'absolute file aliases', entries: ['/file.txt', 'file.txt'] },
@@ -535,36 +622,57 @@ describe('ZIP utility tests', function () {
             { name: 'a normalized file occupying an implicit parent directory', entries: ['sub/../folder', 'folder/nested/child.txt'] },
             { name: 'a file occupying a directory entry parent', entries: ['folder', 'folder/nested/'] },
             { name: 'a file occupying a symbolic link parent', entries: ['folder', 'folder/link'], symlink: 'folder/link' },
-            { name: 'a normalized file occupying a symbolic link parent', entries: ['sub/../folder', 'folder/link'], symlink: 'folder/link' }
+            { name: 'a normalized file occupying a symbolic link parent', entries: ['sub/../folder', 'folder/link'], symlink: 'folder/link' },
+            { name: 'case-variant file aliases', entries: ['File.txt', 'file.txt'], caseVariant: true },
+            { name: 'case-variant directory aliases', entries: ['Folder/', 'folder/'], caseVariant: true },
+            { name: 'a file and a case-variant directory', entries: ['Folder', 'folder/'], caseVariant: true },
+            { name: 'a file occupying a case-variant implicit parent directory', entries: ['A', 'a/b.txt'], caseVariant: true },
+            { name: 'a file occupying a case-variant directory entry parent', entries: ['A', 'a/nested/'], caseVariant: true },
+            { name: 'a file occupying a case-variant symbolic link parent', entries: ['A', 'a/link'], symlink: 'a/link', caseVariant: true }
         ];
 
-        if (process.platform === 'win32' || process.platform === 'darwin') {
-            conflicts.push(
-                { name: 'case-variant file aliases', entries: ['File.txt', 'file.txt'] },
-                { name: 'case-variant directory aliases', entries: ['Folder/', 'folder/'] },
-                { name: 'a file and a case-variant directory', entries: ['Folder', 'folder/'] },
-                { name: 'a file occupying a case-variant implicit parent directory', entries: ['A', 'a/b.txt'] },
-                { name: 'a file occupying a case-variant directory entry parent', entries: ['A', 'a/nested/'] },
-                { name: 'a file occupying a case-variant symbolic link parent', entries: ['A', 'a/link'], symlink: 'a/link' }
-            );
-        }
-
-        for (const conflict of conflicts) {
+        for (const scenario of pathPairs) {
+            const rejects = !scenario.caseVariant || isWindows || process.platform === 'darwin';
             for (const reverse of [false, true]) {
                 for (const existingDestination of [false, true]) {
-                    it(`rejects ${conflict.name} in ${reverse ? 'reverse' : 'forward'} order before changing ${existingDestination ? 'an existing' : 'a missing'} destination`, async function () {
-                        const entries = conflict.entries.slice();
+                    it(`${rejects ? 'rejects' : 'extracts'} ${scenario.name} in ${reverse ? 'reverse' : 'forward'} order with ${existingDestination ? 'an existing' : 'a missing'} destination`, async function () {
+                        const entries = scenario.entries.slice();
                         if (reverse) {
                             entries.reverse();
                         }
-                        writeArchive(['aaa.txt', ...entries], conflict.symlink);
+                        writeArchive(['aaa.txt', ...entries], scenario.symlink);
+                        if (!rejects) {
+                            for (const extract of [ziputil.extractZipSync, tl.extractZip]) {
+                                const output = path.join(workDir, extract.name + '-output');
+                                const kept = path.join(output, 'kept.txt');
+                                if (existingDestination) {
+                                    fs.mkdirSync(output);
+                                    fs.writeFileSync(kept, 'existing content');
+                                }
+                                assert.strictEqual(await extract(archive, output), output);
+                                for (const name of entries) {
+                                    const outputPath = path.join(output, name);
+                                    if (name === scenario.symlink) {
+                                        assert.strictEqual(fs.readlinkSync(outputPath), 'target.txt');
+                                    } else if (name.endsWith('/')) {
+                                        assert(fs.statSync(outputPath).isDirectory());
+                                    } else {
+                                        assert.strictEqual(fs.readFileSync(outputPath, 'utf8'), 'content:' + name);
+                                    }
+                                }
+                                if (existingDestination) {
+                                    assert.strictEqual(fs.readFileSync(kept, 'utf8'), 'existing content');
+                                }
+                            }
+                            return;
+                        }
                         if (existingDestination) {
                             fs.mkdirSync(destination);
                             fs.writeFileSync(path.join(destination, 'kept.txt'), 'existing content');
                         }
                         const isConflict = (error: Error): boolean =>
                             error.message.includes('Conflicting ZIP entry paths') &&
-                            conflict.entries.every(name => error.message.includes(name));
+                            scenario.entries.every(name => error.message.includes(name));
                         for (const overwrite of [undefined, false, true]) {
                             const options = { dir: destination, overwrite };
                             assert.throws(() => ziputil.extractZipSync(archive, options), isConflict);
@@ -914,26 +1022,7 @@ describe('ZIP utility tests', function () {
         });
     });
 
-    (process.platform === 'win32' ? describe.skip : describe)('Unix permissions', function () {
-        let originalUmask: number;
-
-        beforeEach(function () {
-            // A restrictive umask shows whether restored modes are exact or umask-filtered.
-            originalUmask = process.umask(0o077);
-            const zip = new AdmZip();
-            zip.addFile('bin/tool.sh', Buffer.from('#!/bin/sh\necho tool-ok\n'), '', 0o755);
-            zip.addFile('data.txt', Buffer.from('data'), '', 0o644);
-            zip.writeZip(archive);
-        });
-
-        afterEach(function () {
-            process.umask(originalUmask);
-        });
-
-        function modeOf(file: string): number {
-            return fs.statSync(path.join(destination, file)).mode & 0o777;
-        }
-
+    describe('permission restoration', function () {
         for (const outsideMode of [0o500, 0o755]) {
             for (const redirect of ['redirect', 'parent/redirect']) {
                 it(`does not change outside directory mode ${outsideMode.toString(8)} through pre-existing ancestor ${redirect}`, async function () {
@@ -942,9 +1031,10 @@ describe('ZIP utility tests', function () {
                     fs.mkdirSync(outsideChild, { recursive: true });
                     fs.writeFileSync(path.join(outsideChild, 'kept.txt'), 'existing content');
                     fs.chmodSync(outsideChild, outsideMode);
+                    const initialMode = fs.statSync(outsideChild).mode & 0o777;
                     const redirectPath = path.join(destination, ...redirect.split('/'));
                     fs.mkdirSync(path.dirname(redirectPath), { recursive: true });
-                    fs.symlinkSync(path.relative(path.dirname(redirectPath), outside), redirectPath, 'dir');
+                    fs.symlinkSync(outside, redirectPath, isWindows ? 'junction' : 'dir');
                     const zip = new AdmZip({ noSort: true });
                     const directory = zip.addFile(`${redirect}/child/`, Buffer.alloc(0));
                     directory.header.made = 0x0314;
@@ -964,7 +1054,7 @@ describe('ZIP utility tests', function () {
                             const options = { dir: destination, overwrite };
                             assert.throws(() => ziputil.extractZipSync(archive, options), inTheWay);
                             await assert.rejects(tl.extractZip(archive, options), inTheWay);
-                            assert.strictEqual(fs.statSync(outsideChild).mode & 0o777, outsideMode);
+                            assert.strictEqual(fs.statSync(outsideChild).mode & 0o777, initialMode);
                             assert.deepStrictEqual(chmodPaths, []);
                             assert.deepStrictEqual(fs.readdirSync(outsideChild), ['kept.txt']);
                             assert.strictEqual(fs.readFileSync(path.join(outsideChild, 'kept.txt'), 'utf8'), 'existing content');
@@ -978,7 +1068,11 @@ describe('ZIP utility tests', function () {
             }
         }
 
-        it('rejects an archived link through an escape hidden in a non-traversable directory without elevated privileges', function () {
+        it('rejects an archived link through an escape hidden by a directory access restriction', function () {
+            // Skip where chmod cannot enforce the directory access restriction this test relies on.
+            if (isWindows) {
+                this.skip();
+            }
             this.timeout(10000);
             const script = `
                 const assert = require('assert');
@@ -992,12 +1086,14 @@ describe('ZIP utility tests', function () {
                 const output = path.join(root, 'output');
                 const locked = path.join(output, 'locked');
                 const outside = path.join(root, 'outside');
+                const escape = path.join(locked, 'escape');
                 (async () => {
                     try {
                         fs.mkdirSync(locked, { recursive: true });
                         fs.mkdirSync(outside);
                         fs.writeFileSync(path.join(outside, 'secret'), 'outside');
-                        fs.symlinkSync('../../outside', path.join(locked, 'escape'), 'dir');
+                        fs.symlinkSync('../../outside', escape, 'dir');
+                        const originalTarget = fs.readlinkSync(escape);
                         const zip = new AdmZip({ noSort: true });
                         const directory = zip.addFile('locked/', Buffer.alloc(0));
                         directory.header.made = 0x0314;
@@ -1011,15 +1107,16 @@ describe('ZIP utility tests', function () {
                         for (const extract of [ziputil.extractZipSync, ziputil.extractZip]) {
                             for (const keepOriginalPermission of [true, false]) {
                                 fs.chmodSync(locked, 0o400);
-                                assert.throws(() => fs.lstatSync(path.join(locked, 'escape')), { code: 'EACCES' });
+                                const lockedMode = fs.statSync(locked).mode & 0o777;
+                                assert.throws(() => fs.lstatSync(escape), { code: 'EACCES' });
                                 await assert.rejects(
                                     async () => extract(archive, { dir: output, keepOriginalPermission }),
                                     keepOriginalPermission ? /is not allowed/ : { code: 'EACCES' }
                                 );
-                                assert.strictEqual(fs.statSync(locked).mode & 0o777, 0o400);
+                                assert.strictEqual(fs.statSync(locked).mode & 0o777, lockedMode);
                                 fs.chmodSync(locked, 0o700);
                                 assert.deepStrictEqual(fs.readdirSync(locked), ['escape']);
-                                assert.strictEqual(fs.readlinkSync(path.join(locked, 'escape')), '../../outside');
+                                assert.strictEqual(fs.readlinkSync(escape), originalTarget);
                                 assert.deepStrictEqual(fs.readdirSync(output), ['locked']);
                                 assert.deepStrictEqual(fs.readdirSync(outside), ['secret']);
                                 assert.strictEqual(fs.readFileSync(path.join(outside, 'secret'), 'utf8'), 'outside');
@@ -1033,14 +1130,14 @@ describe('ZIP utility tests', function () {
             `;
             const result = childProcess.spawnSync(process.execPath, ['-e', script], {
                 encoding: 'utf8',
-                ...(process.getuid() === 0 ? { uid: 65534, gid: 65534 } : {})
+                ...(process.getuid?.() === 0 ? { uid: 65534, gid: 65534 } : {})
             });
             assert.ifError(result.error);
             assert.strictEqual(result.status, 0, result.stderr || result.stdout);
         });
 
         for (const parentMode of [0o555, 0o400, 0o000]) {
-            it(`restores directory mode ${parentMode.toString(8)} after archived links on repeated extraction without elevated privileges`, function () {
+            it(`restores directory mode ${parentMode.toString(8)} after archived links on repeated extraction`, function () {
                 this.timeout(10000);
                 const script = `
                     const assert = require('assert');
@@ -1049,16 +1146,44 @@ describe('ZIP utility tests', function () {
                     const path = require('path');
                     const AdmZip = require(${JSON.stringify(require.resolve('adm-zip'))});
                     const ziputil = require(${JSON.stringify(require.resolve('../_build/ziputility'))});
-                    assert.notStrictEqual(process.getuid(), 0, 'regression must run as non-root');
+                    const isWindows = process.platform === 'win32';
+                    if (!isWindows) assert.notStrictEqual(process.getuid(), 0, 'regression must run as non-root');
                     const root = fs.mkdtempSync(path.join(os.tmpdir(), 'zip-readonly-'));
                     const output = path.join(root, 'output');
                     const folder = path.join(output, 'folder');
                     const nested = path.join(folder, 'nested');
                     const probe = path.join(root, 'probe');
+                    const nativeChmod = fs.chmodSync;
+                    const nativeSymlink = fs.symlinkSync;
+                    const modeOf = file => fs.statSync(file).mode & 0o777;
+                    const assertMode = (file, mode) => {
+                        const mask = isWindows ? 0o200 : 0o777;
+                        assert.strictEqual(modeOf(file) & mask, mode & mask);
+                    };
                     (async () => {
                         try {
                             fs.mkdirSync(probe, { mode: 0o555 });
-                            assert.throws(() => fs.writeFileSync(path.join(probe, 'file'), ''), { code: 'EACCES' });
+                            const restoredModes = [];
+                            if (isWindows) {
+                                // Keep real filesystem I/O but test exact POSIX mode requests and link order.
+                                // The file substitutes for a link when Windows requires symlink privileges.
+                                fs.chmodSync = (file, mode) => {
+                                    if (file === folder || file === nested) restoredModes.push([file, mode]);
+                                    nativeChmod(file, mode);
+                                };
+                                fs.symlinkSync = (target, link, type) => {
+                                    assert.strictEqual(type, 'file');
+                                    const parent = path.basename(path.dirname(link)).startsWith('.zip-symlink-')
+                                        ? path.dirname(path.dirname(link)) : path.dirname(link);
+                                    assert.strictEqual(target, parent === folder ? 'target.txt' : '../target.txt');
+                                    assert(modeOf(folder) & 0o200, 'parent mode must not be restored before writing links');
+                                    assert(modeOf(path.dirname(link)) & 0o200, 'link directory must be writable');
+                                    fs.copyFileSync(path.resolve(parent, target), link, fs.constants.COPYFILE_EXCL);
+                                };
+                            } else {
+                                nativeChmod(probe, 0o555);
+                                assert.throws(() => fs.writeFileSync(path.join(probe, 'file'), ''), { code: 'EACCES' });
+                            }
                             const zip = new AdmZip({ noSort: true });
                             zip.addFile('folder/target.txt', Buffer.from('real content'), '', 0o755);
                             zip.addFile('folder/nested/data.txt', Buffer.from('data'), '', 0o644);
@@ -1076,14 +1201,17 @@ describe('ZIP utility tests', function () {
                             const archive = path.join(root, 'input.zip');
                             zip.writeZip(archive);
                             const verify = () => {
-                                assert.strictEqual(fs.statSync(folder).mode & 0o777, ${parentMode});
+                                if (isWindows) {
+                                    assert.deepStrictEqual(restoredModes.slice(-2), [[nested, 0o500], [folder, ${parentMode}]]);
+                                }
+                                assertMode(folder, ${parentMode});
                                 // Unlock only for inspection; the next extraction starts from archived modes.
                                 fs.chmodSync(folder, 0o755);
-                                assert.strictEqual(fs.statSync(nested).mode & 0o777, 0o500);
-                                assert.strictEqual(fs.statSync(path.join(folder, 'target.txt')).mode & 0o777, 0o755);
+                                assertMode(nested, 0o500);
+                                assertMode(path.join(folder, 'target.txt'), 0o755);
                                 assert.strictEqual(fs.readFileSync(path.join(nested, 'data.txt'), 'utf8'), 'data');
                                 for (const link of [path.join(folder, 'link'), path.join(nested, 'link')]) {
-                                    assert(fs.lstatSync(link).isSymbolicLink());
+                                    if (!isWindows) assert(fs.lstatSync(link).isSymbolicLink());
                                     assert.strictEqual(fs.readFileSync(link, 'utf8'), 'real content');
                                 }
                             };
@@ -1094,7 +1222,9 @@ describe('ZIP utility tests', function () {
                                         fs.chmodSync(nested, 0o755);
                                         fs.unlinkSync(path.join(nested, 'data.txt'));
                                         fs.chmodSync(nested, 0o500);
-                                        assert.throws(() => fs.unlinkSync(path.join(nested, 'link')), { code: 'EACCES' });
+                                        if (!isWindows) {
+                                            assert.throws(() => fs.unlinkSync(path.join(nested, 'link')), { code: 'EACCES' });
+                                        }
                                         fs.chmodSync(folder, ${parentMode});
                                     }
                                     assert.strictEqual(await extract(archive, output), output);
@@ -1113,9 +1243,9 @@ describe('ZIP utility tests', function () {
                                 } finally {
                                     fs.symlinkSync = symlinkSync;
                                 }
-                                assert.strictEqual(fs.statSync(folder).mode & 0o777, ${parentMode});
+                                assertMode(folder, ${parentMode});
                                 fs.chmodSync(folder, 0o755);
-                                assert.strictEqual(fs.statSync(nested).mode & 0o777, 0o500);
+                                assertMode(nested, 0o500);
                                 assert.strictEqual(await extract(archive, output), output);
                                 verify();
 
@@ -1126,18 +1256,20 @@ describe('ZIP utility tests', function () {
                                 fs.chmodSync(nested, 0o500);
                                 fs.chmodSync(folder, 0o500);
                                 await assert.rejects(async () => extract(archive, output), error => error.code !== 'EACCES');
-                                assert.strictEqual(fs.statSync(folder).mode & 0o777, 0o500);
-                                assert.strictEqual(fs.statSync(nested).mode & 0o777, 0o500);
+                                assertMode(folder, 0o500);
+                                assertMode(nested, 0o500);
 
                                 fs.chmodSync(folder, 0o755);
                                 fs.chmodSync(nested, 0o755);
                                 fs.rmSync(output, { recursive: true });
                             }
                             ziputil.extractZipSync(archive, { dir: output, keepOriginalPermission: false });
-                            assert.notStrictEqual(fs.statSync(folder).mode & 0o777, ${parentMode});
-                            assert.strictEqual(fs.statSync(path.join(folder, 'target.txt')).mode & 0o777, 0o666);
+                            assert(modeOf(folder) & 0o200, 'default directory mode must be writable');
+                            assertMode(path.join(folder, 'target.txt'), 0o666);
                             assert.strictEqual(fs.readFileSync(path.join(nested, 'link'), 'utf8'), 'real content');
                         } finally {
+                            fs.chmodSync = nativeChmod;
+                            fs.symlinkSync = nativeSymlink;
                             if (fs.existsSync(folder)) fs.chmodSync(folder, 0o755);
                             if (fs.existsSync(nested)) fs.chmodSync(nested, 0o755);
                             fs.chmodSync(probe, 0o755);
@@ -1148,25 +1280,48 @@ describe('ZIP utility tests', function () {
                 const result = childProcess.spawnSync(process.execPath, ['-e', script], {
                     encoding: 'utf8',
                     // Dropping both IDs prevents a root test runner from masking permission failures.
-                    ...(process.getuid() === 0 ? { uid: 65534, gid: 65534 } : {})
+                    ...(process.getuid?.() === 0 ? { uid: 65534, gid: 65534 } : {})
                 });
                 assert.ifError(result.error);
                 assert.strictEqual(result.status, 0, result.stderr || result.stdout);
             });
         }
 
-        it('restores archived modes by default, so an extracted tool runs under a restrictive umask', function () {
-            assert.strictEqual(ziputil.extractZipSync(archive, destination), destination);
-            assert.strictEqual(modeOf('bin/tool.sh'), 0o755);
-            assert.strictEqual(modeOf('data.txt'), 0o644);
-            assert.strictEqual(childProcess.execFileSync(path.join(destination, 'bin', 'tool.sh')).toString(), 'tool-ok\n');
-        });
-
-        it('keepOriginalPermission: false uses adm-zip default modes, so the tool is not executable', function () {
-            assert.strictEqual(ziputil.extractZipSync(archive, { dir: destination, keepOriginalPermission: false }), destination);
-            assert.strictEqual(modeOf('bin/tool.sh'), 0o666);
-            assert.throws(() => childProcess.execFileSync(path.join(destination, 'bin', 'tool.sh')), /EACCES/);
-        });
+        const tool = '#!/bin/sh\necho tool-ok\n';
+        for (const keepOriginalPermission of [undefined, false]) {
+            it(keepOriginalPermission === false ? 'keepOriginalPermission: false uses adm-zip default file modes'
+                : 'restores archived file modes by default', function () {
+                const zip = new AdmZip();
+                zip.addFile('bin/tool.sh', Buffer.from(tool), '', 0o755);
+                zip.addFile('data.txt', Buffer.from('data'), '', 0o644);
+                zip.writeZip(archive);
+                const toolPath = path.join(destination, 'bin', 'tool.sh');
+                const dataPath = path.join(destination, 'data.txt');
+                const expectedModes = keepOriginalPermission === false ? [0o666, 0o666] : [0o755, 0o644];
+                const originalUmask = isWindows ? undefined : process.umask(0o077);
+                const chmodSync = fs.chmodSync;
+                const fileModes = new Map<string, number>();
+                fs.chmodSync = (file, mode) => {
+                    fileModes.set(file.toString(), Number(mode));
+                    chmodSync(file, mode);
+                };
+                try {
+                    assert.strictEqual(ziputil.extractZipSync(archive, { dir: destination, keepOriginalPermission }), destination);
+                } finally {
+                    fs.chmodSync = chmodSync;
+                    if (originalUmask !== undefined) process.umask(originalUmask);
+                }
+                assert.deepStrictEqual([fileModes.get(toolPath), fileModes.get(dataPath)], expectedModes);
+                assert.strictEqual(fs.readFileSync(toolPath, 'utf8'), tool);
+                assert.strictEqual(fs.readFileSync(dataPath, 'utf8'), 'data');
+                if (!isWindows) {
+                    assert.deepStrictEqual([toolPath, dataPath].map(file => fs.statSync(file).mode & 0o777), expectedModes);
+                    if (keepOriginalPermission !== false) {
+                        assert.strictEqual(childProcess.execFileSync(toolPath).toString(), 'tool-ok\n');
+                    }
+                }
+            });
+        }
     });
 
 });

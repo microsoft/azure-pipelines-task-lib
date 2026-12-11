@@ -310,11 +310,11 @@ function createSymlinks(symlinks: ArchivedSymlink[], root: string, overwrite: bo
     for (const link of symlinks) {
         const linkPath = path.join(root, ...link.parts);
         fs.mkdirSync(path.dirname(linkPath), { recursive: true });
-        if (isSymlinkOnDisk(linkPath) || fs.existsSync(linkPath)) {
+        const exists = isSymlinkOnDisk(linkPath) || fs.existsSync(linkPath);
+        if (exists) {
             if (!overwrite) {
                 continue;
             }
-            fs.unlinkSync(linkPath);
         }
         // Windows needs the link type up front; links to missing targets are created as file links.
         let type: 'dir' | 'file' = 'file';
@@ -325,7 +325,23 @@ function createSymlinks(symlinks: ArchivedSymlink[], root: string, overwrite: bo
         } catch {
             type = 'file';
         }
-        fs.symlinkSync(link.target, linkPath, type);
+        if (exists) {
+            // Create the replacement before touching the existing path, since the host may deny symbolic links.
+            const temporaryDirectory = fs.mkdtempSync(path.join(path.dirname(linkPath), '.zip-symlink-'));
+            try {
+                const temporaryLink = path.join(temporaryDirectory, 'link');
+                fs.symlinkSync(link.target, temporaryLink, type);
+                // Windows cannot rename over a directory symlink; remove existing links only after creation succeeds.
+                if (process.platform === 'win32' && isSymlinkOnDisk(linkPath)) {
+                    fs.unlinkSync(linkPath);
+                }
+                fs.renameSync(temporaryLink, linkPath);
+            } finally {
+                fs.rmSync(temporaryDirectory, { recursive: true, force: true });
+            }
+        } else {
+            fs.symlinkSync(link.target, linkPath, type);
+        }
     }
 }
 
@@ -363,7 +379,8 @@ export interface CreateZipOptions {
  * Rejects existing non-file paths for file entries, and existing files or symlinks where an entry needs a directory,
  * before extracting any entries.
  * Rejects normalized destination collisions and files occupying other entries' parent directories before extraction.
- * Existing files are overwritten unless overwrite is false.
+ * Existing files are overwritten unless overwrite is false. At symbolic link paths, an existing file is kept
+ * until its replacement link is successfully created.
  * Decodes UTF-8 and CP437 names, honoring valid Info-ZIP Unicode Path extra fields.
  * Recognizes directory entries by trailing separators or Unix/DOS directory attributes.
  * Restores Unix symbolic link entries as symbolic links after all other entries are extracted. Before extracting
