@@ -1069,6 +1069,10 @@ describe('ZIP utility tests', function () {
         }
 
         it('rejects an archived link through an escape hidden by a directory access restriction', function () {
+            // Skip where chmod cannot enforce the directory access restriction this test relies on.
+            if (isWindows) {
+                this.skip();
+            }
             this.timeout(10000);
             const script = `
                 const assert = require('assert');
@@ -1077,30 +1081,19 @@ describe('ZIP utility tests', function () {
                 const path = require('path');
                 const AdmZip = require(${JSON.stringify(require.resolve('adm-zip'))});
                 const ziputil = require(${JSON.stringify(require.resolve('../_build/ziputility'))});
-                const isWindows = process.platform === 'win32';
-                if (!isWindows) assert.notStrictEqual(process.getuid(), 0, 'regression must run as non-root');
+                assert.notStrictEqual(process.getuid(), 0, 'regression must run as non-root');
                 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'zip-hidden-escape-'));
                 const output = path.join(root, 'output');
                 const locked = path.join(output, 'locked');
                 const outside = path.join(root, 'outside');
                 const escape = path.join(locked, 'escape');
-                const lstatSync = fs.lstatSync;
                 (async () => {
                     try {
                         fs.mkdirSync(locked, { recursive: true });
                         fs.mkdirSync(outside);
                         fs.writeFileSync(path.join(outside, 'secret'), 'outside');
-                        fs.symlinkSync(isWindows ? outside : '../../outside', escape, isWindows ? 'junction' : 'dir');
+                        fs.symlinkSync('../../outside', escape, 'dir');
                         const originalTarget = fs.readlinkSync(escape);
-                        if (isWindows) {
-                            // Windows chmod changes writability, not the ability to traverse a directory.
-                            fs.lstatSync = (file, ...args) => {
-                                if (file === escape && (fs.statSync(locked).mode & 0o200) === 0) {
-                                    throw Object.assign(new Error('Cannot traverse a locked directory'), { code: 'EACCES' });
-                                }
-                                return lstatSync(file, ...args);
-                            };
-                        }
                         const zip = new AdmZip({ noSort: true });
                         const directory = zip.addFile('locked/', Buffer.alloc(0));
                         directory.header.made = 0x0314;
@@ -1130,7 +1123,6 @@ describe('ZIP utility tests', function () {
                             }
                         }
                     } finally {
-                        fs.lstatSync = lstatSync;
                         if (fs.existsSync(locked)) fs.chmodSync(locked, 0o700);
                         fs.rmSync(root, { recursive: true, force: true });
                     }
