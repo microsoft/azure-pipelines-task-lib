@@ -593,6 +593,12 @@ describe('ZIP utility tests', function () {
     });
 
     describe('normalized destination paths', function () {
+        it('uses case-insensitive ZIP path comparisons on Windows and macOS, but not Linux', function () {
+            assert.strictEqual(ziputil._isZipPathCaseInsensitive('win32'), true);
+            assert.strictEqual(ziputil._isZipPathCaseInsensitive('darwin'), true);
+            assert.strictEqual(ziputil._isZipPathCaseInsensitive('linux'), false);
+        });
+
         function writeArchive(names: string[], symlink?: string): void {
             const zip = new AdmZip({ noSort: true });
             for (const [index, name] of names.entries()) {
@@ -632,7 +638,7 @@ describe('ZIP utility tests', function () {
         ];
 
         for (const scenario of pathPairs) {
-            const rejects = !scenario.caseVariant || isWindows || process.platform === 'darwin';
+            const rejects = !scenario.caseVariant || ziputil._isZipPathCaseInsensitive();
             for (const reverse of [false, true]) {
                 for (const existingDestination of [false, true]) {
                     it(`${rejects ? 'rejects' : 'extracts'} ${scenario.name} in ${reverse ? 'reverse' : 'forward'} order with ${existingDestination ? 'an existing' : 'a missing'} destination`, async function () {

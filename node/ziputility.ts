@@ -100,9 +100,14 @@ function foldedKey(parts: string[]): string {
     return parts.join('/').normalize('NFC').toLowerCase();
 }
 
+/** @internal ZIP path comparisons follow platform policy rather than probing the destination filesystem. */
+export function _isZipPathCaseInsensitive(platform: NodeJS.Platform = process.platform): boolean {
+    return platform === 'win32' || platform === 'darwin';
+}
+
 /** Rejects aliased destinations and files occupying another entry's parent directory. */
 function validateEntryPaths(entries: { name: string, parts: string[], isDirectory: boolean }[]): void {
-    const pathKey = process.platform === 'win32' || process.platform === 'darwin' ? foldedKey : exactKey;
+    const pathKey = _isZipPathCaseInsensitive() ? foldedKey : exactKey;
     const paths = new Map<string, { name: string, isDirectory: boolean }>();
     for (const entry of entries) {
         const key = pathKey(entry.parts);
