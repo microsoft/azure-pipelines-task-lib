@@ -1,0 +1,336 @@
+{
+    "$comment": "Expected results for zipfixturetests.ts. Trees list the whole work directory, which contains the 'output' extraction directory. Modes assume umask 022 and are checked on non-Windows only; 'default' means the mode of a normally created directory on this filesystem, including inherited default ACLs. An error without a tree means the work directory must be unchanged. See README.md.",
+    "fixtures": {
+        "infozip-basic.zip": [
+            {
+                "name": "extracts files, directories, implicit parents and CP437-decoded names",
+                "tree": {
+                    "output": { "type": "directory", "mode": "default" },
+                    "output/README.txt": { "type": "file", "content": "hello\n", "mode": "0644" },
+                    "output/caf├⌐": { "type": "directory", "mode": "0755" },
+                    "output/caf├⌐/µùÑµ£¼.txt": { "type": "file", "content": "unicode\n", "mode": "0644" },
+                    "output/docs": { "type": "directory", "mode": "0755" },
+                    "output/docs/empty": { "type": "directory", "mode": "0755" },
+                    "output/docs/guide.md": { "type": "file", "content": "# Guide\n", "mode": "0644" },
+                    "output/implicit": { "type": "directory", "mode": "default" },
+                    "output/implicit/deep": { "type": "directory", "mode": "default" },
+                    "output/implicit/deep/file.txt": { "type": "file", "content": "implicit\n", "mode": "0644" }
+                }
+            },
+            {
+                "name": "keeps existing files when overwrite is false",
+                "options": { "overwrite": false },
+                "setup": [
+                    { "path": "output/README.txt", "type": "file", "content": "existing\n", "mode": "0644" }
+                ],
+                "tree": {
+                    "output": { "type": "directory", "mode": "default" },
+                    "output/README.txt": { "type": "file", "content": "existing\n", "mode": "0644" },
+                    "output/caf├⌐": { "type": "directory", "mode": "0755" },
+                    "output/caf├⌐/µùÑµ£¼.txt": { "type": "file", "content": "unicode\n", "mode": "0644" },
+                    "output/docs": { "type": "directory", "mode": "0755" },
+                    "output/docs/empty": { "type": "directory", "mode": "0755" },
+                    "output/docs/guide.md": { "type": "file", "content": "# Guide\n", "mode": "0644" },
+                    "output/implicit": { "type": "directory", "mode": "default" },
+                    "output/implicit/deep": { "type": "directory", "mode": "default" },
+                    "output/implicit/deep/file.txt": { "type": "file", "content": "implicit\n", "mode": "0644" }
+                }
+            },
+            {
+                "name": "overwrites an existing read-only file",
+                "setup": [
+                    { "path": "output/README.txt", "type": "file", "content": "existing\n", "mode": "0444" }
+                ],
+                "treeFrom": "extracts files, directories, implicit parents and CP437-decoded names"
+            },
+            {
+                "name": "rejects an existing directory where a file goes",
+                "setup": [
+                    { "path": "output/README.txt/kept.txt", "type": "file", "content": "kept\n" }
+                ],
+                "error": "Path is not a file: .*[\\\\/]output[\\\\/]README\\.txt$"
+            },
+            {
+                "name": "rejects an existing file where a directory goes",
+                "setup": [
+                    { "path": "output/docs", "type": "file", "content": "kept\n" }
+                ],
+                "error": "Cannot extract ZIP entry 'docs/' because there is a file or symbolic link in the way: .*[\\\\/]output[\\\\/]docs$"
+            },
+            {
+                "name": "reports the path of each file in the way",
+                "setup": [
+                    { "path": "output/implicit", "type": "file", "content": "kept\n" }
+                ],
+                "error": "Cannot extract ZIP entry 'implicit/deep/file.txt' because there is a file or symbolic link in the way: .*[\\\\/]output[\\\\/]implicit$"
+            },
+            {
+                "name": "rejects an existing destination symlink pointing outside",
+                "setup": [
+                    { "path": "outside", "type": "directory" },
+                    { "path": "output/docs", "type": "symlink", "target": "../outside", "linkType": "dir" }
+                ],
+                "error": "Cannot extract ZIP entry 'docs/' because there is a file or symbolic link in the way: .*[\\\\/]output[\\\\/]docs$"
+            }
+        ],
+        "infozip-streamed.zip": [
+            {
+                "name": "extracts deflated entries with data descriptors",
+                "tree": {
+                    "output": { "type": "directory", "mode": "default" },
+                    "output/README.txt": { "type": "file", "content": "hello\n", "mode": "0644" },
+                    "output/docs": { "type": "directory", "mode": "0755" },
+                    "output/docs/empty": { "type": "directory", "mode": "0755" },
+                    "output/docs/guide.md": { "type": "file", "content": "# Guide\n", "mode": "0644" }
+                }
+            }
+        ],
+        "infozip-modes.zip": [
+            {
+                "name": "restores file and directory modes, keeping sticky and dropping setuid",
+                "tree": {
+                    "output": { "type": "directory", "mode": "default" },
+                    "output/dirs": { "type": "directory", "mode": "0755" },
+                    "output/dirs/owner": { "type": "directory", "mode": "0700" },
+                    "output/dirs/owner/file.txt": { "type": "file", "content": "owner\n", "mode": "0644" },
+                    "output/dirs/ro": { "type": "directory", "mode": "0555" },
+                    "output/dirs/ro/file.txt": { "type": "file", "content": "ro\n", "mode": "0644" },
+                    "output/dirs/sticky": { "type": "directory", "mode": "1777" },
+                    "output/dirs/zero": { "type": "directory", "mode": "0000" },
+                    "output/dirs/zero/file.txt": { "type": "file", "content": "zero dir\n", "mode": "0644" },
+                    "output/files": { "type": "directory", "mode": "0755" },
+                    "output/files/exec.sh": { "type": "file", "content": "#!/bin/sh\necho ok\n", "mode": "0755" },
+                    "output/files/private.txt": { "type": "file", "content": "private\n", "mode": "0600" },
+                    "output/files/readonly.txt": { "type": "file", "content": "readonly\n", "mode": "0444" },
+                    "output/files/setuid.sh": { "type": "file", "content": "setuid\n", "mode": "0755" },
+                    "output/files/zero.txt": { "type": "file", "content": "zero\n", "mode": "0000" },
+                    "output/late": { "type": "directory", "mode": "0555" },
+                    "output/late/child.txt": { "type": "file", "content": "late\n", "mode": "0644" }
+                }
+            },
+            {
+                "name": "extracts again over read-only files and directories from a previous extraction",
+                "repeat": true,
+                "treeFrom": "restores file and directory modes, keeping sticky and dropping setuid"
+            },
+            {
+                "name": "uses adm-zip default modes when keepOriginalPermission is false",
+                "options": { "keepOriginalPermission": false },
+                "tree": {
+                    "output": { "type": "directory", "mode": "default" },
+                    "output/dirs": { "type": "directory", "mode": "default" },
+                    "output/dirs/owner": { "type": "directory", "mode": "default" },
+                    "output/dirs/owner/file.txt": { "type": "file", "content": "owner\n", "mode": "0666" },
+                    "output/dirs/ro": { "type": "directory", "mode": "default" },
+                    "output/dirs/ro/file.txt": { "type": "file", "content": "ro\n", "mode": "0666" },
+                    "output/dirs/sticky": { "type": "directory", "mode": "default" },
+                    "output/dirs/zero": { "type": "directory", "mode": "default" },
+                    "output/dirs/zero/file.txt": { "type": "file", "content": "zero dir\n", "mode": "0666" },
+                    "output/files": { "type": "directory", "mode": "default" },
+                    "output/files/exec.sh": { "type": "file", "content": "#!/bin/sh\necho ok\n", "mode": "0666" },
+                    "output/files/private.txt": { "type": "file", "content": "private\n", "mode": "0666" },
+                    "output/files/readonly.txt": { "type": "file", "content": "readonly\n", "mode": "0666" },
+                    "output/files/setuid.sh": { "type": "file", "content": "setuid\n", "mode": "0666" },
+                    "output/files/zero.txt": { "type": "file", "content": "zero\n", "mode": "0666" },
+                    "output/late": { "type": "directory", "mode": "default" },
+                    "output/late/child.txt": { "type": "file", "content": "late\n", "mode": "0666" }
+                }
+            }
+        ],
+        "infozip-symlinks.zip": [
+            {
+                "name": "creates links to a file, a directory, a missing target and from a read-only directory",
+                "symlinks": true,
+                "tree": {
+                    "output": { "type": "directory", "mode": "default" },
+                    "output/dangling": { "type": "symlink", "target": "missing.txt" },
+                    "output/dir": { "type": "directory", "mode": "0755" },
+                    "output/dir/inner.txt": { "type": "file", "content": "inner\n", "mode": "0644" },
+                    "output/link-dir": { "type": "symlink", "target": "dir" },
+                    "output/link-file": { "type": "symlink", "target": "target.txt" },
+                    "output/readonly": { "type": "directory", "mode": "0555" },
+                    "output/readonly/data.txt": { "type": "file", "content": "data\n", "mode": "0644" },
+                    "output/readonly/link": { "type": "symlink", "target": "../target.txt" },
+                    "output/target.txt": { "type": "file", "content": "target\n", "mode": "0644" }
+                }
+            },
+            {
+                "name": "extracts the same archive twice",
+                "symlinks": true,
+                "repeat": true,
+                "treeFrom": "creates links to a file, a directory, a missing target and from a read-only directory"
+            },
+            {
+                "name": "rejects a link beneath an existing destination symlink pointing outside",
+                "setup": [
+                    { "path": "outside", "type": "directory" },
+                    { "path": "output/readonly", "type": "symlink", "target": "../outside", "linkType": "dir" }
+                ],
+                "error": "ZIP symbolic link entry 'readonly/link' -> '\\.\\./target\\.txt' is not allowed"
+            }
+        ],
+        "windows-compress-archive.zip": [
+            {
+                "name": "extracts backslash-separated DOS entries with 0644 & ~umask",
+                "tree": {
+                    "output": { "type": "directory", "mode": "default" },
+                    "output/readme.txt": { "type": "file", "content": "windows\n", "mode": "0644" },
+                    "output/readonly.txt": { "type": "file", "content": "readonly\n", "mode": "0644" },
+                    "output/sub": { "type": "directory", "mode": "default" },
+                    "output/sub/nested.txt": { "type": "file", "content": "nested\n", "mode": "0644" },
+                    "output/unicodé ✓.txt": { "type": "file", "content": "unicode\n", "mode": "0644" }
+                }
+            },
+            {
+                "name": "uses world-writable files when keepOriginalPermission is false",
+                "options": { "keepOriginalPermission": false },
+                "tree": {
+                    "output": { "type": "directory", "mode": "default" },
+                    "output/readme.txt": { "type": "file", "content": "windows\n", "mode": "0666" },
+                    "output/readonly.txt": { "type": "file", "content": "readonly\n", "mode": "0666" },
+                    "output/sub": { "type": "directory", "mode": "default" },
+                    "output/sub/nested.txt": { "type": "file", "content": "nested\n", "mode": "0666" },
+                    "output/unicodé ✓.txt": { "type": "file", "content": "unicode\n", "mode": "0666" }
+                }
+            }
+        ],
+        "windows-dotnet-zipfile.zip": [
+            {
+                "name": "extracts DOS entries, including an empty directory, with 0644 & ~umask",
+                "tree": {
+                    "output": { "type": "directory", "mode": "default" },
+                    "output/empty": { "type": "directory", "mode": "default" },
+                    "output/readme.txt": { "type": "file", "content": "windows\n", "mode": "0644" },
+                    "output/readonly.txt": { "type": "file", "content": "readonly\n", "mode": "0644" },
+                    "output/sub": { "type": "directory", "mode": "default" },
+                    "output/sub/nested.txt": { "type": "file", "content": "nested\n", "mode": "0644" },
+                    "output/unicodé ✓.txt": { "type": "file", "content": "unicode\n", "mode": "0644" }
+                }
+            }
+        ],
+        "empty.zip": [
+            {
+                "name": "creates only the destination directory",
+                "tree": {
+                    "output": { "type": "directory", "mode": "default" }
+                }
+            }
+        ],
+        "cp437-unicode-names.zip": [
+            {
+                "name": "decodes CP437, UTF-8 flagged and Info-ZIP Unicode Path names",
+                "tree": {
+                    "output": { "type": "directory", "mode": "default" },
+                    "output/café.txt": { "type": "file", "content": "cp437\n", "mode": "0644" },
+                    "output/Ω-path.txt": { "type": "file", "content": "unicode path\n", "mode": "0644" },
+                    "output/✓-utf8.txt": { "type": "file", "content": "utf8\n", "mode": "0644" }
+                }
+            }
+        ],
+        "dos-entries.zip": [
+            {
+                "name": "treats the DOS directory flag as a directory and ignores the DOS read-only flag",
+                "tree": {
+                    "output": { "type": "directory", "mode": "default" },
+                    "output/folder": { "type": "directory", "mode": "default" },
+                    "output/folder/file.txt": { "type": "file", "content": "in folder\n", "mode": "0644" },
+                    "output/nested": { "type": "directory", "mode": "default" },
+                    "output/nested/deep": { "type": "directory", "mode": "default" },
+                    "output/nested/deep/file.txt": { "type": "file", "content": "implicit\n", "mode": "0644" },
+                    "output/readonly.txt": { "type": "file", "content": "readonly\n", "mode": "0644" }
+                }
+            }
+        ],
+        "macos-style.zip": [
+            {
+                "name": "keeps NFD names and extracts __MACOSX AppleDouble entries as regular files",
+                "tree": {
+                    "output": { "type": "directory", "mode": "default" },
+                    "output/__MACOSX": { "type": "directory", "mode": "0755" },
+                    "output/__MACOSX/folder": { "type": "directory", "mode": "0755" },
+                    "output/__MACOSX/folder/._cafe\u0301.txt": { "type": "file", "content": "\u0000\u0005\u0016\u0007\u0000\u0002\u0000\u0000Mac OS X        \u0000\u0000", "mode": "0644" },
+                    "output/folder": { "type": "directory", "mode": "0755" },
+                    "output/folder/cafe\u0301.txt": { "type": "file", "content": "mac\n", "mode": "0644" }
+                }
+            }
+        ],
+        "symlink-parent.zip": [
+            {
+                "name": "rejects a link to ../",
+                "error": "ZIP symbolic link entry 'link' -> '\\.\\./outside/secret' is not allowed"
+            }
+        ],
+        "symlink-absolute.zip": [
+            {
+                "name": "rejects an absolute link target",
+                "error": "ZIP symbolic link entry 'link' -> '/etc/passwd' is not allowed"
+            }
+        ],
+        "symlink-chain-escape.zip": [
+            {
+                "name": "rejects a chain of links that escapes",
+                "error": "ZIP symbolic link entry 'escape' -> 'a/b/up/\\.\\./\\.\\.' is not allowed"
+            }
+        ],
+        "entry-beneath-symlink.zip": [
+            {
+                "name": "rejects an entry beneath an archived link",
+                "error": "ZIP entry 'link/file\\.txt' is located beneath the symbolic link entry 'link'"
+            }
+        ],
+        "duplicate-names.zip": [
+            {
+                "name": "rejects duplicate entry names",
+                "error": "Duplicate entry name \"same\\.txt\""
+            }
+        ],
+        "case-duplicates.zip": [
+            {
+                "name": "extracts names differing only by case as separate files",
+                "tree": {
+                    "output": { "type": "directory", "mode": "default" },
+                    "output/README.txt": { "type": "file", "content": "upper\n", "mode": "0644" },
+                    "output/Readme.txt": { "type": "file", "content": "mixed\n", "mode": "0644" }
+                },
+                "platforms": {
+                    "win32": { "error": "Conflicting ZIP entry paths \"Readme\\.txt\" and \"README\\.txt\"" },
+                    "darwin": { "error": "Conflicting ZIP entry paths \"Readme\\.txt\" and \"README\\.txt\"" }
+                }
+            }
+        ],
+        "file-and-directory.zip": [
+            {
+                "name": "rejects a file and a directory at the same path",
+                "error": "Conflicting ZIP entry paths \"item\" and \"item/child\\.txt\""
+            }
+        ],
+        "traversal-names.zip": [
+            {
+                "name": "extracts ../ and absolute entry names inside the destination",
+                "tree": {
+                    "output": { "type": "directory", "mode": "default" },
+                    "output/absolute.txt": { "type": "file", "content": "absolute\n", "mode": "0644" },
+                    "output/backslash.txt": { "type": "file", "content": "backslash\n", "mode": "0644" },
+                    "output/parent.txt": { "type": "file", "content": "parent\n", "mode": "0644" },
+                    "output/up.txt": { "type": "file", "content": "up\n", "mode": "0644" }
+                }
+            }
+        ],
+        "bad-crc.zip": [
+            {
+                "name": "fails on a CRC mismatch, keeping entries extracted before it",
+                "error": "CRC32 checksum failed",
+                "tree": {
+                    "output": { "type": "directory", "mode": "default" },
+                    "output/good.txt": { "type": "file", "content": "good\n", "mode": "0644" }
+                }
+            }
+        ],
+        "truncated.zip": [
+            {
+                "name": "fails without an end of central directory record",
+                "error": "Invalid or unsupported zip format\\. No END header found"
+            }
+        ]
+    }
+}

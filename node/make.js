@@ -42,6 +42,7 @@ target.testprepare = async function() {
     run('tsc -p ./test');
     fs.cpSync(rp('test/scripts'), path.join(testPath, 'scripts'), { recursive: true });
     fs.cpSync(rp('test/fakeTasks'), path.join(testPath, 'fakeTasks'), { recursive: true });
+    fs.cpSync(rp('test/fixtures'), path.join(testPath, 'fixtures'), { recursive: true });
 }
 
 target.testrun = function() {
